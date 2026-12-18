@@ -21,8 +21,8 @@ public final class ScopeService extends Service {
     static final String START="io.carromscope.START", STOP="io.carromscope.STOP", RESCAN="io.carromscope.RESCAN";
     static volatile boolean running;
     private static final String CHANNEL="capture";
-    private static final int NOTIFICATION=1208,SIZE=360;
-    private static final int PREVIEW=210;
+    private static final int NOTIFICATION=1208,SIZE=432;
+    private static final int PREVIEW=320;
     private final BoardLocator locator=new BoardLocator();
     private int[] preview=new int[0];
     private volatile boolean rescan=true;
@@ -41,6 +41,7 @@ public final class ScopeService extends Service {
     private volatile Bounds bounds;
     private volatile Output output;
     private final Vision vision=new Vision();
+    private final SceneTracker tracker=new SceneTracker();
     private final int[] pixels=new int[SIZE*SIZE], xIndices=new int[SIZE], yIndices=new int[SIZE];
     private long lastFrame=0;
     private volatile long lastGoodFrame=0;
@@ -48,13 +49,13 @@ public final class ScopeService extends Service {
         @Override public void run(){
             if(closed)return;
             long age=SystemClock.elapsedRealtime()-lastGoodFrame;
-            if(age>2500){output=null;status="بانتظار تحديث الشاشة…";if(overlay!=null)overlay.invalidate();}
+            if(age>6000&&output!=null){output=null;status="بانتظار تحديث الشاشة…";if(overlay!=null)overlay.invalidate();}
             main.postDelayed(this,250);
         }
     };
     private static final class Bounds{
-        final float left,top,width,height;
-        Bounds(float l,float t,float w,float h){left=l;top=t;width=w;height=h;}
+        final float left,top,width,height;final double inset,pocketRadius;
+        Bounds(float l,float t,float w,float h,double inset,double radius){left=l;top=t;width=w;height=h;this.inset=inset;this.pocketRadius=radius;}
     }
     private static final class Output{
         final Physics.Result result;final Vision.Scene scene;final Bounds board;
@@ -95,7 +96,7 @@ public final class ScopeService extends Service {
                     }
                 }
             },main);
-            float scale=Math.min(1f,960f/Math.max(displayWidth,displayHeight));
+            float scale=Math.min(1f,1280f/Math.max(displayWidth,displayHeight));
             int w=Math.max(2,Math.round(displayWidth*scale)),h=Math.max(2,Math.round(displayHeight*scale));
             reader=ImageReader.newInstance(w,h,PixelFormat.RGBA_8888,2);
             reader.setOnImageAvailableListener(this::frame,frames);
@@ -141,10 +142,10 @@ public final class ScopeService extends Service {
             lastFrame=now;lastGoodFrame=now;
             int w=im.getWidth(),h=im.getHeight();Image.Plane[] planes=im.getPlanes();if(planes.length!=1)return;
             ByteBuffer buffer=planes[0].getBuffer();int stride=planes[0].getRowStride(),ps=planes[0].getPixelStride();if(ps<4)return;
-            if(rescan){rescan=false;bounds=null;lastScan=0;lastBoardSeen=0;}
+            if(rescan){rescan=false;bounds=null;lastScan=0;lastBoardSeen=0;tracker.reset();vision.reset();}
             if(now-lastScan>(bounds==null?420:900)){
                 lastScan=now;
-                float scale=PREVIEW/(float)Math.min(w,h);
+                float scale=Math.min(1f,PREVIEW/(float)Math.min(w,h));
                 int pw=Math.round(w*scale),ph=Math.round(h*scale);
                 if(preview.length!=pw*ph)preview=new int[pw*ph];
                 long brightness=0;
@@ -153,15 +154,23 @@ public final class ScopeService extends Service {
                     preview[y*pw+x]=c;brightness+=(c>>16&255)+(c>>8&255)+(c&255);
                 }
                 if(brightness<preview.length*24L){
-                    bounds=null;publish(null,"الشاشة مظلمة أو الالتقاط غير متاح");return;
+                    bounds=null;tracker.reset();vision.reset();publish(null,"الشاشة مظلمة أو الالتقاط غير متاح");return;
                 }
                 BoardLocator.Match match=locator.locate(preview,pw,ph);
                 if(match!=null){
-                    Bounds found=new Bounds(match.x/(float)pw,match.y/(float)ph,match.side/(float)pw,match.side/(float)ph);
+                    Bounds found=new Bounds((float)(match.left/pw),(float)(match.top/ph),(float)(match.span/pw),(float)(match.span/ph),match.pocketInset,match.pocketRadius);
                     Bounds old=bounds;
-                    if(old==null||Math.abs(old.left-found.left)>.012f||Math.abs(old.top-found.top)>.007f||Math.abs(old.width-found.width)>.016f)bounds=found;
+                    if(old==null||Math.abs(old.left-found.left)>.023f||Math.abs(old.top-found.top)>.013f||Math.abs(old.width-found.width)>.035f){
+                        bounds=found;tracker.reset();vision.reset();
+                    }else{
+                        // A stable camera mapping is just as important as the disc fit.
+                        float a=.30f;
+                        bounds=new Bounds(old.left+(found.left-old.left)*a,old.top+(found.top-old.top)*a,
+                                old.width+(found.width-old.width)*a,old.height+(found.height-old.height)*a,
+                                old.inset+(found.inset-old.inset)*a,old.pocketRadius+(found.pocketRadius-old.pocketRadius)*a);
+                    }
                     lastBoardSeen=now;
-                }else if(now-lastBoardSeen>1400){bounds=null;}
+                }else if(now-lastBoardSeen>1400){bounds=null;tracker.reset();vision.reset();}
             }
             Bounds board=bounds;
             if(board==null){publish(null,"جارٍ البحث عن حدود اللوحة…");return;}
@@ -173,16 +182,20 @@ public final class ScopeService extends Service {
                 int pos=yIndices[y]*stride+xIndices[x]*ps;if(pos+2>=buffer.limit())return;
                 pixels[y*SIZE+x]=pixel(buffer,pos);
             }
-            Vision.Scene scene=vision.analyze(pixels,SIZE,Prefs.vision(this));
+            Vision.Scene raw=vision.analyze(pixels,SIZE,Prefs.vision(this));
+            SceneTracker.Frame tracked=tracker.update(raw,now);Vision.Scene scene=tracked.scene;
             if(closed||rescan)return;
             Physics.Result result=null;
             if(scene.striker>=0&&scene.hasAim){
-                result=Physics.simulate(scene.discs,scene.striker,scene.dx,scene.dy,Prefs.get(this).getFloat("power",1.65f),Prefs.physics(this));
-                if(result.eventLimit)result=null;
+                Physics.Options options=Prefs.physics(this);
+                options.pocketInset=Math.max(.028,Math.min(.065,board.inset));
+                options.pocketRadius=Math.max(.028,Math.min(.062,board.pocketRadius));
+                result=Physics.simulate(scene.discs,scene.striker,scene.dx,scene.dy,Prefs.get(this).getFloat("power",1.65f),options);
+                if(result.eventLimit&&result.tracks.stream().noneMatch(track->track.points.size()>1))result=null;
             }
             int coins=scene.discs.size()-(scene.striker>=0?1:0);
             String side=scene.striker<0?"":(scene.discs.get(scene.striker).y>.5?"أسفل":"أعلى");
-            String message="قطع: "+coins+"  |  "+(scene.striker<0?"جارٍ كشف المضرب":result!=null?"توقع · "+side:"المضرب "+side+" · حرّك التصويب");
+            String message="قطع: "+coins+"  |  "+(tracked.moving?"انتظار استقرار القطع":scene.striker<0?"جارٍ كشف المضرب":result!=null?(result.eventLimit?"توقع جزئي · ":tracked.held?"توقع مستمر · ":"توقع · ")+side:"المضرب "+side+" · حرّك التصويب");
             publish(new Output(result,scene,board),message);
         }catch(IllegalStateException ignored){/* frame closed during teardown */}
         catch(RuntimeException e){publish(null,"تعذر تحليل الصورة؛ أعد البحث");}
@@ -218,23 +231,23 @@ public final class ScopeService extends Service {
                 // Ring markers show precisely what the camera recognized.
                 if(o.result==null)for(Physics.Disc d:o.scene.discs){
                     float x=r.left+(float)d.x*r.width(),y=r.top+(float)d.y*r.height();
-                    c.drawCircle(x,y,(float)d.r*r.width()+dp(2),paint);
+                    c.drawCircle(x,y,(float)d.r*r.width(),paint);
                 }
             }
             if(o!=null&&o.result!=null){
                 RectF r=screenRect(o.board);c.save();c.clipRect(r);paint.setColor(0xffff28e6);paint.setStrokeCap(Paint.Cap.ROUND);
                 for(Physics.Track tr:o.result.tracks){
                     if(tr.points.size()<2)continue;
-                    paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(tr.kind==Physics.STRIKER?2.0f:1.5f));
+                    paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(tr.kind==Physics.STRIKER?1.5f:1.25f));
                     paint.setPathEffect(dash);
                     Path path=new Path();
                     for(int i=0;i<tr.points.size();i++){Physics.Point pt=tr.points.get(i);float x=r.left+(float)pt.x*r.width(),y=r.top+(float)pt.y*r.height();if(i==0){
-                            if(tr.kind==Physics.STRIKER){Physics.Point next=tr.points.get(1);double dx=next.x-pt.x,dy=next.y-pt.y,len=Math.hypot(dx,dy);double offset=Math.min(len*.8,o.scene.discs.get(o.scene.striker).r);if(len>1e-6){x+=(float)(dx/len*offset*r.width());y+=(float)(dy/len*offset*r.height());}}
+                            if(tr.kind==Physics.STRIKER){Physics.Point next=tr.points.get(1);double dx=next.x-pt.x,dy=next.y-pt.y,len=Math.hypot(dx,dy);double offset=Math.min(len,Math.max(o.scene.discs.get(o.scene.striker).r,.16));if(len>1e-6){x+=(float)(dx/len*offset*r.width());y+=(float)(dy/len*offset*r.height());}}
                             path.moveTo(x,y);
                         }else path.lineTo(x,y);}
                     c.drawPath(path,paint);paint.setPathEffect(null);
                     Physics.Point end=tr.points.get(tr.points.size()-1);
-                    float x=r.left+(float)end.x*r.width(),y=r.top+(float)end.y*r.height();c.drawCircle(x,y,dp(tr.pocketed?5:2.7f),paint);
+                    float x=r.left+(float)end.x*r.width(),y=r.top+(float)end.y*r.height();if(!o.result.eventLimit||tr.pocketed)c.drawCircle(x,y,dp(tr.pocketed?5:2.7f),paint);
                 }
                 c.restore();
             }

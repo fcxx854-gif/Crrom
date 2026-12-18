@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(bg);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(24),dp(22),dp(24));root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);sc.addView(root);setContentView(sc);
         TextView name=txt("CarromScope",30,ink);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);name.setGravity(Gravity.RIGHT);root.addView(name);
-        root.addView(txt("توقع المسارات · 1.1.1 تجريبي",14,accent));space(18);
+        root.addView(txt("توقع المسارات · 1.1.2 تجريبي",14,accent));space(18);
         state=txt("",14,muted);root.addView(state);space(10);
         LinearLayout launch=panel();
         button(launch,"تشغيل الطبقة العائمة",true,v->startScope());

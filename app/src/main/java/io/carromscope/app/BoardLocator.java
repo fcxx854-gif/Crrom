@@ -6,8 +6,12 @@ package io.carromscope.app;
 public final class BoardLocator {
     public static final class Match {
         public final int x,y,side;
-        public final double confidence;
-        Match(int x,int y,int side,double confidence){this.x=x;this.y=y;this.side=side;this.confidence=confidence;}
+        public final double left,top,span,confidence,pocketInset,pocketRadius;
+        Match(double x,double y,double side,double confidence){this(x,y,side,confidence,.040,.047);}
+        Match(double x,double y,double side,double confidence,double inset,double radius){
+            this.left=x;this.top=y;this.span=side;this.x=(int)Math.round(x);this.y=(int)Math.round(y);this.side=(int)Math.round(side);
+            this.confidence=confidence;this.pocketInset=inset;this.pocketRadius=radius;
+        }
     }
     private int width,height,stride;
     private int[] integral=new int[0];
@@ -90,18 +94,56 @@ public final class BoardLocator {
                     if(mismatch>rr*.30)continue;
                     double cx=(tl.x+tr.x+bl.x+br.x)/4,cy=(tl.y+tr.y+bl.y+br.y)/4;
                     double span=(tr.x-tl.x+br.x-bl.x+bl.y-tl.y+br.y-tr.y)/4;
-                    int side=(int)Math.round(span+2*rr),x=(int)Math.round(cx-side*.5),y=(int)Math.round(cy-side*.5);
+                    double side=span+2*rr,x=cx-side*.5+.5,y=cy-side*.5+.5;
                     if(x<0||y<0||x+side>=w||y+side>=h)continue;
                     double v=.99-.10*mismatch/rr-.06*Math.abs(cx-w*.5)/min;
-                    if(v>bestScore){bestScore=v;best=new Match(x,y,side,v);}
+                    if(v>bestScore){bestScore=v;best=new Match(x,y,side,v,rr/side,rr/side);}
                 }
             }
         }
         return best;
     }
+    private static double rail(int[] image,int w,int h,double prior,double low,double span,boolean vertical,int inward){
+        int radius=Math.max(3,(int)(span*.022)),center=(int)Math.round(prior);double best=0,at=prior;
+        double seamBest=0,seamAt=prior;
+        // A real rail transition runs along almost the entire playable side.
+        for(int q=center-radius;q<=center+radius;q++){
+            double sum=0,seam=0;int good=0,seamGood=0,valid=0;
+            for(int i=0;i<36;i++){
+                int along=(int)Math.round(low+span*(.19+.62*(i+.5)/36));
+                int inside=q+inward*2,outside=q-inward*2;
+                if(vertical?(along<0||along>=h||inside<0||inside>=w||outside<0||outside>=w):(along<0||along>=w||inside<0||inside>=h||outside<0||outside>=h))continue;
+                int a=vertical?image[along*w+inside]:image[inside*w+along];
+                int b=vertical?image[along*w+outside]:image[outside*w+along];
+                int middle=vertical?image[along*w+q]:image[q*w+along];
+                double d=lum(a)-lum(b),valley=Math.min(lum(a),lum(b))-lum(middle);valid++;
+                seam+=Math.max(-25,Math.min(80,valley));if(valley>8)seamGood++;
+                if(d>11)good++;
+                sum+=Math.max(-20,Math.min(70,d));
+            }
+            if(valid>=32&&seamGood>=valid*.67){
+                double valleyScore=seam/valid-Math.abs(q-prior)*.65;
+                if(valleyScore>seamBest){seamBest=valleyScore;seamAt=q+.5;}
+            }
+            if(valid<32||good<valid*.70)continue;
+            double score=sum/valid-Math.abs(q-prior)*.9;
+            if(score>best){best=score;at=q+.5;}
+        }
+        return seamBest>=12?seamAt:best>=15?at:Double.NaN;
+    }
+    private static Match refineRails(int[] image,int w,int h,Match m){
+        double l=rail(image,w,h,m.left,m.top,m.span,true,1),r=rail(image,w,h,m.left+m.span,m.top,m.span,true,-1);
+        double t=rail(image,w,h,m.top,m.left,m.span,false,1),b=rail(image,w,h,m.top+m.span,m.left,m.span,false,-1);
+        if(!Double.isFinite(l)||!Double.isFinite(r)||!Double.isFinite(t)||!Double.isFinite(b))return m;
+        double ww=r-l,hh=b-t;
+        if(Math.abs(ww-hh)>m.span*.021||Math.abs((ww+hh)*.5-m.span)>m.span*.04)return m;
+        double side=(ww+hh)*.5;
+        double pocketGap=m.span*(1-2*m.pocketInset);
+        return new Match((l+r-side)*.5,(t+b-side)*.5,side,m.confidence,(side-pocketGap)/(2*side),m.pocketRadius*m.span/side);
+    }
     public Match locate(int[] pixels,int w,int h){
         if(w<80||h<80||pixels.length<w*h)return null;
-        Match geometric=fromPockets(pixels,w,h);if(geometric!=null)return geometric;
+        Match geometric=fromPockets(pixels,w,h);if(geometric!=null)return refineRails(pixels,w,h,geometric);
         width=w;height=h;stride=w+1;
         int length=(w+1)*(h+1);if(integral.length!=length)integral=new int[length];
         else java.util.Arrays.fill(integral,0);

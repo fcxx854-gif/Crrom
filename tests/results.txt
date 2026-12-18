@@ -1,10 +1,11 @@
-Physics: 604 scenarios passed; 600 rack shots, 0.648 ms/shot on this host (14564 events).
-Vision synthetic: 4 discs, striker=3, confidence=0.917, aim=(0.007, -1.000)
+Physics: 604 scenarios passed; 600 rack shots, 0.371 ms/shot on this host (14564 events).
+Vision synthetic: 4 discs, striker=3, confidence=0.898, aim=(0.007, -1.000)
 Vision touching-disc cluster: 4 discs
-Orange dotted guide: discs=3 striker=2 aim=true vector=(0.612,-0.791) conf=0.434
+Orange dotted guide: discs=3 striker=2 aim=true vector=(0.602,-0.799) conf=0.508
 Wooden-board profile: 2 baseline scenarios passed; decorations ignored.
+Scene tracker: 10 timing and motion checks passed.
 Board 0: x=14 y=105 side=182 expected=15,105,184 confidence=1.000
-Board 1: x=15 y=145 side=185 expected=12,142,190 confidence=0.989
-Board 2: x=12 y=182 side=191 expected=9,179,196 confidence=0.989
+Board 1: x=14 y=144 side=187 expected=12,142,190 confidence=0.989
+Board 2: x=11 y=181 side=193 expected=9,179,196 confidence=0.989
 Board locator: 4 screen scenarios passed.
-Vision: synthetic tests passed; 8.40 ms/frame on this host (not Android FPS).
+Vision: synthetic tests passed; 10.40 ms/frame on this host (not Android FPS).

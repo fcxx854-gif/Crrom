@@ -28,6 +28,9 @@ public final class Vision {
     }
     private int[] labels=new int[0], queue=new int[0], luminance=new int[0], distances=new int[0], votes=new int[0];
     private int[] frameRgb;
+    private int warmProfileFrames;
+    private Candidate lastWarmStriker;
+    public void reset(){warmProfileFrames=0;lastWarmStriker=null;}
     private static int lum(int c){return (77*(c>>16&255)+150*(c>>8&255)+29*(c&255))>>8;}
     private static int max3(int a,int b,int c){return Math.max(a,Math.max(b,c));}
     private static int min3(int a,int b,int c){return Math.min(a,Math.min(b,c));}
@@ -109,9 +112,9 @@ public final class Vision {
             if(!duplicate&&discs.size()<19){int kind=c.kind==1?Physics.DARK:c.kind==2?Physics.LIGHT:Physics.QUEEN;
                 discs.add(new Physics.Disc(c.x,c.y,s.coinRadius,kind));}
         }
-        if(striker==null)return new Scene(discs,-1,0,0,0,false);
+        if(striker==null)return new Scene(fitDiscs(discs,pixels,size,s),-1,0,0,0,false);
         int si=discs.size();discs.add(new Physics.Disc(striker.x,striker.y,s.strikerRadius,Physics.STRIKER));
-        return findAim(discs,si,size,s);
+        return findAim(fitDiscs(discs,pixels,size,s),si,size,s);
     }
     // On the observed wooden board, real coins have neutral dark/ivory centers
     // and a strong circular boundary. Flat orange markings are not coins.
@@ -144,7 +147,7 @@ public final class Vision {
         if(inn<12||outer<9||contrast<8)return 0;
         return .42*inn/16+.26*outer/16+.21*contrast/16+.11*strength/(16*75);
     }
-    private static Candidate hotStriker(int[] im,int n,Settings s){
+    private Candidate hotStriker(int[] im,int n,Settings s){
         Candidate best=null;
         int minX=(int)(n*.16),maxX=(int)(n*.84);
         double[] radii={s.strikerRadius*n,s.strikerRadius*n*1.13};
@@ -153,19 +156,29 @@ public final class Vision {
             if(baseline>.065)continue;
             for(int x=minX;x<=maxX;x++){
                 int center=im[y*n+x];
-                if(lum(center)<208||woodKind(center)==1||isOverlay(center))continue;
+                boolean brightCenter=lum(center)>=208&&!isOverlay(center);
+                boolean nearPrior=lastWarmStriker!=null&&warmProfileFrames>0
+                        &&Math.abs(y/(double)n-lastWarmStriker.y)<.036
+                        &&Math.abs(x/(double)n-lastWarmStriker.x)<.095;
+                if(!brightCenter&&(!nearPrior||isOverlay(center)||!hot(center)))continue;
                 for(double radius:radii){
-                    int heat=0,edge=0,bright=0;
+                    int heat=0,edge=0,bright=0,deepRed=0;double innerMin=255,innerMax=0;
                     for(int i=0;i<16;i++){
                         int a=at(im,n,x+COS[i]*radius*.57,y+SIN[i]*radius*.57);
                         int b=at(im,n,x+COS[i]*radius*.80,y+SIN[i]*radius*.80);
                         int c=at(im,n,x+COS[i]*radius*1.21,y+SIN[i]*radius*1.21);
                         if(hot(a)||hot(b))heat++;
+                        int ac=a>>16&255,ag=a>>8&255,ab=a&255;
+                        if(ac>120&&ac-ag>100&&ac-ab>80)deepRed++;
+                        innerMin=Math.min(innerMin,lum(a));innerMax=Math.max(innerMax,lum(a));
                         if(colorDistance(b,c)>24)edge++;
                         if(lum(at(im,n,x+COS[i]*radius*.22,y+SIN[i]*radius*.22))>180)bright++;
                     }
-                    if(heat<8||bright<9||edge<5)continue;
+                    boolean primary=brightCenter&&heat>=8&&bright>=9&&edge>=5;
+                    boolean fallback=nearPrior&&heat>=10&&edge>=7&&deepRed>=5&&innerMax-innerMin>=40;
+                    if(!primary&&!fallback)continue;
                     double score=.46*heat/16+.27*bright/16+.18*edge/16+.09*(1-baseline/.065);
+                    if(!primary)score-=.12+Math.hypot(x/(double)n-lastWarmStriker.x,y/(double)n-lastWarmStriker.y)*.45;
                     Candidate test=new Candidate(x/(double)n,y/(double)n,radius/n,score,4);
                     if(best==null||score>best.score)best=test;
                 }
@@ -177,14 +190,17 @@ public final class Vision {
         // Only use this profile when the distinctive warm striker is visible.
         // Other styles retain the generic detector instead of assuming it exists.
         Candidate striker=hotStriker(im,n,s);
-        if(striker==null)return null;
+        if(striker==null){
+            if(warmProfileFrames<=0){lastWarmStriker=null;return null;}
+            warmProfileFrames--;
+        }else{warmProfileFrames=15;lastWarmStriker=striker;}
         ArrayList<Candidate> all=new ArrayList<>();
         double expected=s.coinRadius*n;
         int margin=Math.max(4,(int)(n*.035));
         double[] factors={.90,1.03,1.14};
         for(int y=margin;y<n-margin;y+=2)for(int x=margin;x<n-margin;x+=2){
             int k=woodKind(im[y*n+x]);if(k==0)continue;
-            if(Math.hypot(x-striker.x*n,y-striker.y*n)<striker.r*n+expected*.55)continue;
+            if(striker!=null&&Math.hypot(x-striker.x*n,y-striker.y*n)<striker.r*n+expected*.55)continue;
             int core=0;
             for(int j=0;j<4;j++)if(woodKind(at(im,n,x+COS[j*4]*expected*.25,y+SIN[j*4]*expected*.25))==k)core++;
             if(core<3)continue;
@@ -214,8 +230,100 @@ public final class Vision {
             int kind=refine.kind==1?Physics.DARK:refine.kind==2?Physics.LIGHT:Physics.QUEEN;
             discs.add(new Physics.Disc(refine.x,refine.y,refine.r,kind));
         }
+        if(striker==null)return new Scene(fitDiscs(discs,im,n,s),-1,0,0,0,false);
         int si=discs.size();discs.add(new Physics.Disc(striker.x,striker.y,Math.max(striker.r,s.strikerRadius*1.10),Physics.STRIKER));
-        return findAim(discs,si,n,s);
+        return findAim(fitDiscs(discs,im,n,s),si,n,s);
+    }
+    // Measure the exterior circular edge rather than drawing the coarse radius
+    // guessed during candidate detection. Reject occluded/painted spokes and
+    // robustly solve for center and radius with subpixel radial sampling.
+    private static final int SPOKES=32;
+    private static final double[] EDGE_X=new double[SPOKES],EDGE_Y=new double[SPOKES];
+    static {for(int i=0;i<SPOKES;i++){double a=2*Math.PI*i/SPOKES;EDGE_X[i]=Math.cos(a);EDGE_Y[i]=Math.sin(a);}}
+    private static List<Physics.Disc> fitDiscs(List<Physics.Disc> found,int[] im,int n,Settings s){
+        ArrayList<Physics.Disc> out=new ArrayList<>(found.size());
+        for(int i=0;i<found.size();i++){
+            Physics.Disc d=found.get(i);
+            double nominal=(d.kind==Physics.STRIKER?s.strikerRadius:s.coinRadius)*n;
+            double cx=d.x*n,cy=d.y*n,r=Math.max(nominal*.82,Math.min(nominal*1.18,d.r*n));
+            double origX=cx,origY=cy,origR=r;
+            ArrayList<Physics.Disc> neighbors=new ArrayList<>();
+            for(int j=0;j<found.size();j++)if(j!=i){Physics.Disc other=found.get(j);if(Math.hypot(other.x-d.x,other.y-d.y)*n<nominal*2.9+other.r*n)neighbors.add(other);}
+            double minR=nominal*(d.kind==Physics.STRIKER?.83:.80),maxR=nominal*(d.kind==Physics.STRIKER?1.23:1.18);
+            for(int iteration=0;iteration<2;iteration++){
+                double[] radii=new double[SPOKES],weights=new double[SPOKES];
+                int count=0;
+                for(int k=0;k<SPOKES;k++){
+                    double ux=EDGE_X[k],uy=EDGE_Y[k],best=-1,dist=0;
+                    for(double q=Math.max(minR,r-nominal*.25);q<=Math.min(maxR,r+nominal*.25)+.01;q+=.45){
+                        double x=cx+ux*q,y=cy+uy*q;
+                        if(x<2||y<2||x>=n-2||y>=n-2)continue;
+                        boolean blocked=false;
+                        for(Physics.Disc other:neighbors){
+                            double ax=x-other.x*n,ay=y-other.y*n;
+                            if(ax*ax+ay*ay<other.r*other.r*n*n*.90){blocked=true;break;}
+                        }
+                        if(blocked)continue;
+                        int a=at(im,n,cx+ux*(q-1.0),cy+uy*(q-1.0)),b=at(im,n,cx+ux*(q+1.0),cy+uy*(q+1.0));
+                        if(isOverlay(a)||isOverlay(b)||isOverlay(at(im,n,x,y)))continue;
+                        double gradient=colorDistance(a,b);
+                        // Prefer the exterior of a dark or ivory disc over its inner decorative rings.
+                        if(d.kind==Physics.DARK&&lum(b)<lum(a)+5)gradient*=.25;
+                        if(d.kind==Physics.LIGHT&&woodKind(a)!=2&&woodKind(b)==2)gradient*=.38;
+                        double quality=gradient-3.4*Math.abs(q-r);
+                        if(quality>best){best=quality;dist=q;}
+                    }
+                    if(best>=11){radii[k]=dist;weights[k]=Math.min(55,best);count++;}
+                }
+                if(count<17)break;
+                double[] fit=solveCircle(radii,weights,r,null);
+                if(fit==null)break;
+                double[] errors=new double[count];int e=0;
+                for(int k=0;k<SPOKES;k++)if(weights[k]>0)errors[e++]=Math.abs(radii[k]-r-fit[0]*EDGE_X[k]-fit[1]*EDGE_Y[k]-fit[2]);
+                java.util.Arrays.sort(errors);
+                double tolerance=Math.max(.85,errors[count/2]*2.2);
+                double[] refined=solveCircle(radii,weights,r,new double[]{fit[0],fit[1],fit[2],tolerance});
+                if(refined!=null)fit=refined;
+                double dx=Math.max(-2.2,Math.min(2.2,fit[0])),dy=Math.max(-2.2,Math.min(2.2,fit[1]));
+                double nr=Math.max(minR,Math.min(maxR,r+fit[2]));
+                if(Math.hypot(cx+dx-origX,cy+dy-origY)>nominal*.39||Math.abs(nr-origR)>nominal*.27)break;
+                cx+=dx;cy+=dy;r=nr;
+            }
+            // Pixel index i corresponds to the center of sample i, not the left/top corner.
+            out.add(new Physics.Disc((cx+.5)/n,(cy+.5)/n,r/n,d.kind,d.mass));
+        }
+        // Coins in a rack share a physical diameter; partial occlusions should
+        // not shrink one coin or inflate another. Use the measured median, never
+        // the old fixed marker padding. The striker is measured separately.
+        double[] sizes=new double[out.size()];int coins=0;
+        for(Physics.Disc d:out)if(d.kind!=Physics.STRIKER)sizes[coins++]=d.r;
+        if(coins>=3){
+            java.util.Arrays.sort(sizes,0,coins);double median=sizes[coins/2];
+            for(int i=0;i<out.size();i++){Physics.Disc d=out.get(i);if(d.kind==Physics.STRIKER)continue;
+                double rr=Math.max(median*.95,Math.min(median*1.05,d.r*.35+median*.65));
+                out.set(i,new Physics.Disc(d.x,d.y,rr,d.kind,d.mass));
+            }
+        }
+        return out;
+    }
+    private static double[] solveCircle(double[] radii,double[] weights,double base,double[] trim){
+        double[][] m=new double[3][4];int count=0;int quadrants=0;
+        for(int k=0;k<SPOKES;k++){
+            double weight=weights[k];if(weight<=0)continue;
+            double x=EDGE_X[k],y=EDGE_Y[k],value=radii[k]-base;
+            if(trim!=null&&Math.abs(value-trim[0]*x-trim[1]*y-trim[2])>trim[3])continue;
+            double[] row={x,y,1};count++;quadrants|=1<<(k/(SPOKES/4));
+            for(int i=0;i<3;i++){for(int j=0;j<3;j++)m[i][j]+=weight*row[i]*row[j];m[i][3]+=weight*row[i]*value;}
+        }
+        if(count<15||Integer.bitCount(quadrants)<4)return null;
+        for(int k=0;k<3;k++){
+            int p=k;for(int j=k+1;j<3;j++)if(Math.abs(m[j][k])>Math.abs(m[p][k]))p=j;
+            if(Math.abs(m[p][k])<1e-6)return null;
+            double[] swap=m[k];m[k]=m[p];m[p]=swap;
+            double v=m[k][k];for(int j=k;j<4;j++)m[k][j]/=v;
+            for(int i=0;i<3;i++)if(i!=k){double z=m[i][k];for(int j=k;j<4;j++)m[i][j]-=z*m[k][j];}
+        }
+        return new double[]{m[0][3],m[1][3],m[2][3]};
     }
     private void splitCluster(int[] pixels,int n,Settings s,int cls,double median,int l,int t,int r,int b,int count,ArrayList<Candidate> candidates){
         if(l<1||t<1||r>=n-1||b>=n-1)return;
@@ -331,7 +439,7 @@ public final class Vision {
     }
     private Scene findAim(List<Physics.Disc> discs,int si,int n,Settings s){
         Physics.Disc st=discs.get(si);
-        double cx=st.x*n,cy=st.y*n;
+        double cx=st.x*n-.5,cy=st.y*n-.5;
         boolean bottom=st.y>.5;
         int nAngles=181;
         double[] scores=new double[nAngles];
@@ -341,14 +449,14 @@ public final class Vision {
             double ux=Math.cos(angle),uy=Math.sin(angle);
             // The baseline itself is not an aiming guide.
             if(Math.abs(uy)<.035)continue;
-            double step=Math.max(2,n*.006),sum=0,best=0;int valid=0,strong=0,bestStrong=0;
-            for(double dist=st.r*n+step*2;dist<n*.46;dist+=step){
+            double step=Math.max(2,n*.0055),sum=0,best=0;int valid=0,strong=0,bestStrong=0;
+            for(double dist=st.r*n+step;dist<n*.57;dist+=step){
                 double x=cx+ux*dist,y=cy+uy*dist;
                 if(x<n*.06||x>n*.94||y<n*.06||y>n*.94)break;
                 boolean blocked=false;
                 for(int j=0;j<discs.size();j++)if(j!=si){
                     Physics.Disc d=discs.get(j);
-                    if(Math.hypot(x-d.x*n,y-d.y*n)<d.r*n+step*.7){blocked=true;break;}
+                    if(Math.hypot(x-(d.x*n-.5),y-(d.y*n-.5))<d.r*n+step*.7){blocked=true;break;}
                 }
                 if(blocked)break;
                 double lateral=Math.max(3,n*.012);
@@ -356,17 +464,18 @@ public final class Vision {
                 int r=at(frameRgb,n,x+uy*lateral,y-ux*lateral);
                 if(isOverlay(l))l=at(frameRgb,n,x-uy*lateral*1.7,y+ux*lateral*1.7);
                 if(isOverlay(r))r=at(frameRgb,n,x+uy*lateral*1.7,y-ux*lateral*1.7);
-                double strength=0;
-                for(int offset=-1;offset<=1;offset++){
+                double strength=0;int readable=0;
+                for(int offset=-2;offset<=2;offset++){
                     int a=at(frameRgb,n,x-uy*offset,y+ux*offset);
                     if(isOverlay(a)||isOverlay(l)||isOverlay(r))continue;
-                    strength=Math.max(strength,guideResponse(a,l,r));
+                    readable++;strength=Math.max(strength,guideResponse(a,l,r));
                 }
+                if(readable==0)continue; // our own stroke is missing data, not negative evidence
                 if(strength>.18)strong++;
                 sum+=strength;valid++;
                 // Short and dotted guides are common. Score the strongest prefix
                 // instead of diluting a visible guide by sampling far beyond it.
-                if(valid>=6&&strong>=4){
+                if(valid>=5&&strong>=4){
                     double v=sum/valid*Math.min(1,strong/7.0);
                     if(v>best){best=v;bestStrong=strong;}
                 }
@@ -385,7 +494,7 @@ public final class Vision {
     /** Refine an already credible ray using bright native guide points;
      * ignore disc highlights and isolated UI marks. */
     private double refineGuide(double angle,List<Physics.Disc> discs,int si,int n){
-        Physics.Disc st=discs.get(si);double cx=st.x*n,cy=st.y*n;
+        Physics.Disc st=discs.get(si);double cx=st.x*n-.5,cy=st.y*n-.5;
         double ux=Math.cos(angle),uy=Math.sin(angle);
         double xx=0,xy=0;int count=0;long bins=0;
         double corridor=n*.024;
@@ -401,7 +510,7 @@ public final class Vision {
             boolean blocked=false;
             for(int j=0;j<discs.size();j++)if(j!=si){
                 Physics.Disc d=discs.get(j);
-                if(Math.hypot(x-d.x*n,y-d.y*n)<d.r*n+2){blocked=true;break;}
+                if(Math.hypot(x-(d.x*n-.5),y-(d.y*n-.5))<d.r*n+2){blocked=true;break;}
             }
             if(blocked)continue;
             int l=at(frameRgb,n,x-uy*5,y+ux*5),rr=at(frameRgb,n,x+uy*5,y-ux*5);

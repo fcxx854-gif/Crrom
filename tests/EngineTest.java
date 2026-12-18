@@ -83,6 +83,29 @@ public final class EngineTest {
             require(top?!profile.hasAim:profile.hasAim&&profile.dy<-.75,"actual direction or no guide");
         }
         System.out.println("Wooden-board profile: 2 baseline scenarios passed; decorations ignored.");
+        // Tracking replay: short loss of guide, immediate direction change,
+        // stop on a moved coin, never draw without a confirmed guide.
+        SceneTracker tracker=new SceneTracker();
+        List<Physics.Disc> still=List.of(new Physics.Disc(.43,.46,.025,Physics.DARK),new Physics.Disc(.52,.84,.035,Physics.STRIKER));
+        Vision.Scene good=new Vision.Scene(still,1,.6,-.8,.8,true);
+        Vision.Scene absent=new Vision.Scene(still,1,0,0,0,false);
+        require(!tracker.update(absent,1000).scene.hasAim,"no fabricated initial path");
+        require(tracker.update(good,1050).scene.hasAim,"credible initial direction");
+        require(tracker.update(absent,1100).held,"retain path during one missing frame");
+        require(tracker.update(absent,1390).held,"retain path during several missing frames");
+        require(!tracker.update(absent,1480).scene.hasAim,"expire missing guide");
+        tracker.update(good,1510);
+        Vision.Scene weak=new Vision.Scene(still,1,.6,-.8,.13,false);
+        require(tracker.update(weak,2060).held,"weak consistent direction extends hold");
+        require(!tracker.update(weak,2300).scene.hasAim,"weak evidence cannot hold indefinitely");
+        tracker.update(good,2320);
+        Vision.Scene rotate=new Vision.Scene(still,1,-.8,-.6,.85,true);
+        require(tracker.update(rotate,2360).scene.dx<-.79,"large aim changes follow immediately");
+        List<Physics.Disc> moved=List.of(new Physics.Disc(.49,.49,.025,Physics.DARK),still.get(1));
+        Vision.Scene moving=new Vision.Scene(moved,1,-.8,-.6,.8,true);
+        require(!tracker.update(moving,2410).scene.hasAim,"cancel stale trajectories during motion");
+        tracker.reset();require(!tracker.update(absent,2500).scene.hasAim,"reset clears preview");
+        System.out.println("Scene tracker: 10 timing and motion checks passed.");
         BoardLocator locator=new BoardLocator();
         for(int k=0;k<3;k++){
             int w=210,h=460,side=184+k*6,x=(w-side)/2+2,y=105+k*37;

@@ -60,6 +60,29 @@ public final class EngineTest {
         Vision.Scene warm=v.analyze(image,n,new Vision.Settings());
         System.out.printf(Locale.US,"Orange dotted guide: discs=%d striker=%d aim=%b vector=(%.3f,%.3f) conf=%.3f%n",warm.discs.size(),warm.striker,warm.hasAim,warm.dx,warm.dy,warm.confidence);
         require(warm.striker>=0&&warm.hasAim&&Math.abs(warm.dx-.6)<.07&&Math.abs(warm.dy+.8)<.07,"patterned striker and orange guide");
+        // Regression: neutral ivory pieces, black pieces, orange decorations,
+        // and a bright patterned striker on either baseline.
+        for(boolean top:new boolean[]{false,true}){
+            Arrays.fill(image,0xffe9b682);
+            double sy=top?.16:.84;
+            for(double x:new double[]{.22,.78})for(double y:new double[]{.16,.84}){
+                disc(image,n,x,y,.035,0xff805330);disc(image,n,x,y,.028,0xffd17d0b);
+            }
+            disc(image,n,.32,.42,.025,0xff353535);disc(image,n,.72,.60,.025,0xffe9d6bd);
+            disc(image,n,.50,sy,.035,0xff8f2e12);disc(image,n,.50,sy,.029,0xffde6614);
+            disc(image,n,.50,sy,.010,0xffffeecc);
+            if(!top){
+                stroke(image,n,.525,sy-.043,.59,sy-.16,0xffffa125);
+                for(int i=0;i<8;i++){double t=.19+i*.016;disc(image,n,.5+.5*t,sy-.866*t,.004,0xfffdfcf8);}
+            }
+            Vision.Scene profile=v.analyze(image,n,new Vision.Settings());
+            require(profile.striker>=0,"warm patterned striker detected");
+            Physics.Disc striker=profile.discs.get(profile.striker);
+            require(Math.hypot(striker.x-.5,striker.y-sy)<.012,"striker center on actual baseline");
+            require(profile.discs.size()==3,"orange decoration excluded from coin count");
+            require(top?!profile.hasAim:profile.hasAim&&profile.dy<-.75,"actual direction or no guide");
+        }
+        System.out.println("Wooden-board profile: 2 baseline scenarios passed; decorations ignored.");
         BoardLocator locator=new BoardLocator();
         for(int k=0;k<3;k++){
             int w=210,h=460,side=184+k*6,x=(w-side)/2+2,y=105+k*37;

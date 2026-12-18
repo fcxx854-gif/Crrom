@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(bg);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(24),dp(22),dp(24));root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);sc.addView(root);setContentView(sc);
         TextView name=txt("CarromScope",30,ink);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);name.setGravity(Gravity.RIGHT);root.addView(name);
-        root.addView(txt("توقع المسارات · 1.1.0 تجريبي",14,accent));space(18);
+        root.addView(txt("توقع المسارات · 1.1.1 تجريبي",14,accent));space(18);
         state=txt("",14,muted);root.addView(state);space(10);
         LinearLayout launch=panel();
         button(launch,"تشغيل الطبقة العائمة",true,v->startScope());
@@ -49,7 +49,6 @@ public final class MainActivity extends Activity {
         help.addView(txt("١. اسمح بالظهور فوق التطبيقات والتقاط الشاشة كاملة.\n٢. افتح اللعبة ثم لوحة التدريب؛ يكتشف التطبيق حدود اللوحة والقطع تلقائيًا.\n٣. حرّك التصويب داخل اللعبة بالطريقة المعتادة. تظهر التوقعات عند قراءة دليل التصويب.\n٤. إذا لم تظهر الحدود، اختر «إعادة البحث» من الإشعار.",15,muted));
         space(14);
         LinearLayout tune=panel();heading(tune,"ضبط التوقع");
-        Switch side=new Switch(this);side.setText("المضرب أسفل اللوحة");side.setTextColor(ink);side.setChecked(prefs.getBoolean("bottom",true));side.setOnCheckedChangeListener((b,c)->prefs.edit().putBoolean("bottom",c).apply());tune.addView(side);
         slider(tune,"قوة الضربة", "power",1.0f,2.6f,1.65f,"%1.2f");
         slider(tune,"احتكاك اللوحة","drag",.35f,2.0f,1.10f,"%1.2f");
         slider(tune,"ارتداد الجدار","wall",.5f,.98f,.84f,"%1.2f");

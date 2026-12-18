@@ -181,7 +181,8 @@ public final class ScopeService extends Service {
                 if(result.eventLimit)result=null;
             }
             int coins=scene.discs.size()-(scene.striker>=0?1:0);
-            String message="قطع: "+coins+"  |  "+(scene.striker<0?"جارٍ كشف المضرب":result!=null?"التوقع يعمل":"حرّك التصويب لقراءة الاتجاه");
+            String side=scene.striker<0?"":(scene.discs.get(scene.striker).y>.5?"أسفل":"أعلى");
+            String message="قطع: "+coins+"  |  "+(scene.striker<0?"جارٍ كشف المضرب":result!=null?"توقع · "+side:"المضرب "+side+" · حرّك التصويب");
             publish(new Output(result,scene,board),message);
         }catch(IllegalStateException ignored){/* frame closed during teardown */}
         catch(RuntimeException e){publish(null,"تعذر تحليل الصورة؛ أعد البحث");}
@@ -215,7 +216,7 @@ public final class ScopeService extends Service {
                 paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0xffff28e6);
                 paint.setPathEffect(dash);c.drawRect(r,paint);paint.setPathEffect(null);
                 // Ring markers show precisely what the camera recognized.
-                for(Physics.Disc d:o.scene.discs){
+                if(o.result==null)for(Physics.Disc d:o.scene.discs){
                     float x=r.left+(float)d.x*r.width(),y=r.top+(float)d.y*r.height();
                     c.drawCircle(x,y,(float)d.r*r.width()+dp(2),paint);
                 }
@@ -227,7 +228,10 @@ public final class ScopeService extends Service {
                     paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(tr.kind==Physics.STRIKER?2.0f:1.5f));
                     paint.setPathEffect(dash);
                     Path path=new Path();
-                    for(int i=0;i<tr.points.size();i++){Physics.Point pt=tr.points.get(i);float x=r.left+(float)pt.x*r.width(),y=r.top+(float)pt.y*r.height();if(i==0)path.moveTo(x,y);else path.lineTo(x,y);}
+                    for(int i=0;i<tr.points.size();i++){Physics.Point pt=tr.points.get(i);float x=r.left+(float)pt.x*r.width(),y=r.top+(float)pt.y*r.height();if(i==0){
+                            if(tr.kind==Physics.STRIKER){Physics.Point next=tr.points.get(1);double dx=next.x-pt.x,dy=next.y-pt.y,len=Math.hypot(dx,dy);double offset=Math.min(len*.8,o.scene.discs.get(o.scene.striker).r);if(len>1e-6){x+=(float)(dx/len*offset*r.width());y+=(float)(dy/len*offset*r.height());}}
+                            path.moveTo(x,y);
+                        }else path.lineTo(x,y);}
                     c.drawPath(path,paint);paint.setPathEffect(null);
                     Physics.Point end=tr.points.get(tr.points.size()-1);
                     float x=r.left+(float)end.x*r.width(),y=r.top+(float)end.y*r.height();c.drawCircle(x,y,dp(tr.pocketed?5:2.7f),paint);

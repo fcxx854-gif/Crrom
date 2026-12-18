@@ -7,7 +7,7 @@ final class Prefs {
     static Vision.Settings vision(Context c){
         SharedPreferences p=get(c);Vision.Settings s=new Vision.Settings();
         s.coinRadius=p.getFloat("coin",.025f);s.strikerRadius=p.getFloat("striker",.032f);
-        s.bottom=p.getBoolean("bottom",true);s.minAimConfidence=p.getFloat("confidence",.19f);
+        s.minAimConfidence=p.getFloat("confidence",.19f);
         return s;
     }
     static Physics.Options physics(Context c){

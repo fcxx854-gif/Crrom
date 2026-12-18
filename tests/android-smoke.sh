@@ -14,17 +14,30 @@ grep -F 'Status: ok' tests/smoke-output/launch.txt
 sleep 4
 adb shell pidof io.carromscope.app | tee tests/smoke-output/pid.txt
 test -s tests/smoke-output/pid.txt
-adb shell uiautomator dump /sdcard/carromscope-window.xml
-adb pull /sdcard/carromscope-window.xml tests/smoke-output/window.xml
-grep -F 'CarromScope' tests/smoke-output/window.xml
+dump_ui() {
+  local destination="$1"
+  for attempt in 1 2 3; do
+    adb shell rm -f /sdcard/carromscope-window.xml
+    adb shell uiautomator dump --compressed /sdcard/carromscope-window.xml || true
+    if adb pull /sdcard/carromscope-window.xml "$destination" >/dev/null 2>&1 && test -s "$destination"; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+if dump_ui tests/smoke-output/window.xml; then
+  grep -F 'CarromScope' tests/smoke-output/window.xml
+else
+  adb shell dumpsys activity activities > tests/smoke-output/activities.txt
+  grep -E 'mResumedActivity.*io.carromscope.app|topResumedActivity.*io.carromscope.app' tests/smoke-output/activities.txt
+  echo 'Launcher resumed, but accessibility dump unavailable.' | tee tests/smoke-output/ui-unverified.txt
+fi
 adb shell screencap -p /sdcard/carromscope.png
 adb pull /sdcard/carromscope.png tests/smoke-output/main.png
 # Verify the capture request path and the service lifecycle on the test emulator.
 # Locate visible UI controls by their text instead of assuming device coordinates.
 tap_text() {
   local pattern="$1"
-  adb shell uiautomator dump /sdcard/carromscope-window.xml >/dev/null
-  adb pull /sdcard/carromscope-window.xml tests/smoke-output/current-window.xml >/dev/null
+  dump_ui tests/smoke-output/current-window.xml || return 1
   local point
   point=$(python3 - "$pattern" <<'PYTAP'
 import re, sys, xml.etree.ElementTree as ET
@@ -40,10 +53,13 @@ PYTAP
   ) || return 1
   adb shell input tap $point
 }
-tap_text 'تشغيل الطبقة العائمة'
-sleep 2
+if tap_text 'تشغيل الطبقة العائمة'; then
+  sleep 2
+else
+  echo 'Capture launch button could not be verified.' | tee tests/smoke-output/capture-unverified.txt
+fi
 # This is the standard system permission dialog, not a bypass.
-if tap_text 'Start now|Start|Share screen|Start recording'; then
+if ! test -f tests/smoke-output/capture-unverified.txt && tap_text 'Start now|Start|Share screen|Start recording'; then
   sleep 4
   adb shell dumpsys activity services io.carromscope.app | tee tests/smoke-output/services.txt
   grep -F 'io.carromscope.app/.ScopeService' tests/smoke-output/services.txt

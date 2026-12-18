@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private TextView state;
     private SharedPreferences prefs;
+    private Boolean lastRunningState;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final Runnable refreshState=new Runnable(){
         @Override public void run(){if(state!=null)updateState();ui.postDelayed(this,500);}
@@ -36,7 +37,7 @@ public final class MainActivity extends Activity {
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(bg);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(24),dp(22),dp(24));root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);sc.addView(root);setContentView(sc);
         TextView name=txt("CarromScope",30,ink);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);name.setGravity(Gravity.RIGHT);root.addView(name);
-        root.addView(txt("توقع المسارات · 1.0.1 تجريبي",14,accent));space(18);
+        root.addView(txt("توقع المسارات · 1.0.2 تجريبي",14,accent));space(18);
         state=txt("",14,muted);root.addView(state);space(10);
         LinearLayout launch=panel();
         button(launch,"تشغيل الطبقة العائمة",true,v->startScope());
@@ -74,7 +75,13 @@ public final class MainActivity extends Activity {
         if(game==null){Toast.makeText(this,"لم نجد اللعبة المثبتة؛ افتحها بنفسك من شاشة التطبيقات.",Toast.LENGTH_LONG).show();return;}
         try{startActivity(game);}catch(ActivityNotFoundException e){Toast.makeText(this,"تعذر فتح اللعبة؛ افتحها من شاشة التطبيقات.",Toast.LENGTH_LONG).show();}
     }
-    private void updateState(){state.setText(ScopeService.running?"● الالتقاط يعمل — تحكم من الإشعار":"○ الالتقاط متوقف");state.setTextColor(ScopeService.running?accent:muted);}
+    private void updateState(){
+        boolean running=ScopeService.running;
+        if(lastRunningState!=null&&lastRunningState==running)return;
+        lastRunningState=running;
+        state.setText(running?"● الالتقاط يعمل — تحكم من الإشعار":"○ الالتقاط متوقف");
+        state.setTextColor(running?accent:muted);
+    }
     private void startScope(){
         if(ScopeService.running){Toast.makeText(this,"الخدمة تعمل بالفعل",Toast.LENGTH_SHORT).show();return;}
         if(!Settings.canDrawOverlays(this)){

@@ -1,0 +1,4 @@
+Physics: 604 scenarios passed; 600 rack shots, 0.278 ms/shot on this host (14564 events).
+Vision synthetic: 4 discs, striker=3, confidence=0.511, aim=(0.009, -1.000)
+Vision touching-disc cluster: 4 discs
+Vision: synthetic tests passed; 3.37 ms/frame on this host (not Android FPS).

@@ -1,0 +1,136 @@
+package io.carromscope.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.ActivityNotFoundException;
+import android.os.Handler;
+import android.os.Looper;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.*;
+import android.graphics.drawable.GradientDrawable;
+
+public final class MainActivity extends Activity {
+    private static final int OVERLAY_REQUEST=401,CAPTURE_REQUEST=402;
+    private final int bg=Color.rgb(16,25,30), card=Color.rgb(27,42,48), ink=Color.rgb(234,245,245), muted=Color.rgb(163,188,191), accent=Color.rgb(70,216,174);
+    private LinearLayout root;
+    private TextView state;
+    private SharedPreferences prefs;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private final Runnable refreshState=new Runnable(){
+        @Override public void run(){if(state!=null)updateState();ui.postDelayed(this,500);}
+    };
+    private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
+    @Override public void onCreate(Bundle saved){
+        super.onCreate(saved);prefs=Prefs.get(this);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
+        ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(bg);
+        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(24),dp(22),dp(24));root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);sc.addView(root);setContentView(sc);
+        TextView name=txt("CarromScope",30,ink);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);name.setGravity(Gravity.RIGHT);root.addView(name);
+        root.addView(txt("توقع المسارات · 1.0.1 تجريبي",14,accent));space(18);
+        state=txt("",14,muted);root.addView(state);space(10);
+        LinearLayout launch=panel();
+        button(launch,"تشغيل الطبقة العائمة",true,v->startScope());
+        button(launch,"فتح Carrom المثبّتة",false,v->openGame());
+        button(launch,"معايرة حدود اللوحة",false,v->command(ScopeService.CALIBRATE));
+        button(launch,"وضع التصويب اليدوي باللمس",false,v->command(ScopeService.MANUAL));
+        button(launch,"العودة إلى الرصد التلقائي",false,v->command(ScopeService.AUTO));
+        button(launch,"إيقاف الالتقاط",false,v->{if(ScopeService.running)command(ScopeService.STOP);});
+        space(14);
+        LinearLayout help=panel();heading(help,"طريقة الاستخدام");
+        help.addView(txt("١. اسمح بالظهور فوق التطبيقات والتقاط الشاشة كاملة.\n٢. افتح اللعبة من الزر أعلاه، ثم افتح لوحة تدريب واختر «معايرة» من إشعار CarromScope.\n٣. المسَ زاويتين متقابلتين من حدّي اللوحة الداخليين.\n٤. إذا كان دليل التصويب مرئيًا، تتغير المسارات مع اتجاهه. يمكن تجربة اللمس اليدوي من الإشعار.",15,muted));
+        space(14);
+        LinearLayout tune=panel();heading(tune,"ضبط التوقع");
+        Switch side=new Switch(this);side.setText("المضرب أسفل اللوحة");side.setTextColor(ink);side.setChecked(prefs.getBoolean("bottom",true));side.setOnCheckedChangeListener((b,c)->prefs.edit().putBoolean("bottom",c).apply());tune.addView(side);
+        slider(tune,"قوة الضربة", "power",1.0f,2.6f,1.65f,"%1.2f");
+        slider(tune,"احتكاك اللوحة","drag",.35f,2.0f,1.10f,"%1.2f");
+        slider(tune,"ارتداد الجدار","wall",.5f,.98f,.84f,"%1.2f");
+        slider(tune,"ارتداد القطع","collision",.5f,.99f,.88f,"%1.2f");
+        slider(tune,"نصف قطر القطعة","coin",.017f,.037f,.025f,"%1.3f");
+        slider(tune,"نصف قطر المضرب","striker",.023f,.049f,.032f,"%1.3f");
+        slider(tune,"حساسية تأكيد الدليل","confidence",.10f,.45f,.19f,"%1.2f");
+        space(14);
+        LinearLayout demo=panel();heading(demo,"تجربة محرك الفيزياء");
+        demo.addView(txt("اسحب بإصبعك على اللوحة التجريبية لتغيير اتجاه التوقع دون التقاط الشاشة.",14,muted));
+        DemoView board=new DemoView(this);demo.addView(board,new LinearLayout.LayoutParams(-1,dp(330)));space(14);
+        root.addView(txt("خصوصية: يعمل محليًا ولا يرسل صور الشاشة. النسخة التجريبية تحتاج ضبطًا بصريًا على لوحة لعب حقيقية. استخدمها في التدريب فقط وبما يوافق قواعد اللعبة.",13,muted));
+        updateState();
+    }
+    @Override protected void onResume(){super.onResume();ui.removeCallbacks(refreshState);ui.post(refreshState);}
+    @Override protected void onPause(){ui.removeCallbacks(refreshState);super.onPause();}
+    private void openGame(){
+        // Launch the user's separately installed game via the standard Android launcher.
+        // This is intentionally not virtualization, injection, or installation.
+        Intent game=getPackageManager().getLaunchIntentForPackage("com.miniclip.carrom");
+        if(game==null){Toast.makeText(this,"لم نجد اللعبة المثبتة؛ افتحها بنفسك من شاشة التطبيقات.",Toast.LENGTH_LONG).show();return;}
+        try{startActivity(game);}catch(ActivityNotFoundException e){Toast.makeText(this,"تعذر فتح اللعبة؛ افتحها من شاشة التطبيقات.",Toast.LENGTH_LONG).show();}
+    }
+    private void updateState(){state.setText(ScopeService.running?"● الالتقاط يعمل — تحكم من الإشعار":"○ الالتقاط متوقف");state.setTextColor(ScopeService.running?accent:muted);}
+    private void startScope(){
+        if(ScopeService.running){Toast.makeText(this,"الخدمة تعمل بالفعل",Toast.LENGTH_SHORT).show();return;}
+        if(!Settings.canDrawOverlays(this)){
+            startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName())),OVERLAY_REQUEST);return;
+        }
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},403);
+        else requestCapture();
+    }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] result){
+        super.onRequestPermissionsResult(request,permissions,result);if(request==403)requestCapture();
+    }
+    private void requestCapture(){
+        MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
+        // Android 14 offers single-app capture; request default display to keep the calibration coordinates correct.
+        Intent i;
+        if(Build.VERSION.SDK_INT>=34)i=m.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay());
+        else i=m.createScreenCaptureIntent();
+        startActivityForResult(i,CAPTURE_REQUEST);
+    }
+    @Override protected void onActivityResult(int r,int code,Intent data){
+        super.onActivityResult(r,code,data);
+        if(r==OVERLAY_REQUEST&&Settings.canDrawOverlays(this))startScope();
+        if(r==CAPTURE_REQUEST&&code==RESULT_OK&&data!=null){
+            Intent i=new Intent(this,ScopeService.class).setAction(ScopeService.START).putExtra("resultCode",code).putExtra("captureData",data);
+            try{startForegroundService(i);}catch(RuntimeException e){Toast.makeText(this,"تعذر تشغيل الخدمة؛ حاول مجددًا",Toast.LENGTH_LONG).show();return;}
+            Toast.makeText(this,"افتح لوحة التدريب ثم عاير من الإشعار",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void command(String action){
+        if(!ScopeService.running){Toast.makeText(this,"شغّل الالتقاط أولًا",Toast.LENGTH_SHORT).show();return;}
+        startService(new Intent(this,ScopeService.class).setAction(action));
+    }
+    private GradientDrawable shape(int color,float radius){
+        GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g;
+    }
+    private LinearLayout panel(){
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(15),dp(13),dp(15),dp(13));box.setBackground(shape(card,17));
+        root.addView(box,new LinearLayout.LayoutParams(-1,-2));return box;
+    }
+    private void space(int n){View v=new View(this);root.addView(v,new LinearLayout.LayoutParams(1,dp(n)));}
+    private TextView txt(String label,int size,int color){
+        TextView t=new TextView(this);t.setText(label);t.setTextSize(size);t.setTextColor(color);t.setGravity(Gravity.RIGHT);t.setLineSpacing(dp(3),1f);return t;
+    }
+    private void heading(LinearLayout parent,String label){TextView t=txt(label,18,ink);t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);parent.addView(t);}
+    private void button(LinearLayout parent,String title,boolean primary,View.OnClickListener listener){
+        TextView b=txt(title,16,primary?bg:ink);b.setGravity(Gravity.CENTER);b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setBackground(shape(primary?accent:0xff34484e,12));b.setPadding(dp(9),dp(12),dp(9),dp(12));b.setOnClickListener(listener);b.setFocusable(true);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(7);parent.addView(b,p);
+    }
+    private void slider(LinearLayout p,String label,String key,float min,float max,float initial,String fmt){
+        TextView v=txt("",14,ink);p.addView(v);SeekBar bar=new SeekBar(this);bar.setMax(100);
+        float value=prefs.getFloat(key,initial);bar.setProgress(Math.round((value-min)/(max-min)*100));v.setText(label+" — "+String.format(java.util.Locale.US,fmt,value));p.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
+            public void onProgressChanged(SeekBar b,int progress,boolean fromUser){float f=min+(max-min)*progress/100f;v.setText(label+" — "+String.format(java.util.Locale.US,fmt,f));if(fromUser)prefs.edit().putFloat(key,f).apply();}
+        });
+    }
+}

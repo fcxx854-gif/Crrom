@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CarromScope — تجربة التوقع</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;--bg:#10191e;--panel:#1b2a30;--accent:#47d8ae;--ink:#eaf5f5;--muted:#a3bcbf}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--ink);margin:0;padding:22px 16px}main{max-width:620px;margin:auto}header{margin:0 0 16px}h1{margin:0;font-size:30px;letter-spacing:-.6px}small{color:var(--accent)}p{font-size:14px;color:var(--muted);line-height:1.65;margin:7px 0}
+.board{position:relative;background:#26393e;border-radius:21px;padding:10px;box-shadow:0 12px 30px #0004}canvas{width:100%;aspect-ratio:1;display:block;touch-action:none;border-radius:13px}
+.controls{background:var(--panel);padding:15px;border-radius:15px;margin-top:14px}.line{display:flex;align-items:center;gap:12px;margin:11px 0}.line label{width:110px;font-size:14px}.line input{flex:1;min-width:0;accent-color:var(--accent)}output{direction:ltr;width:41px;text-align:left;color:var(--accent);font-variant-numeric:tabular-nums}.buttons{display:flex;gap:8px}button{font:inherit;border:0;border-radius:11px;padding:12px;flex:1;background:#35494f;color:var(--ink);cursor:pointer}button:first-child{background:var(--accent);color:#102320;font-weight:700}.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:11px 0}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:5px}
+</style>
+</head>
+<body><main>
+<header><h1 dir="ltr">CarromScope</h1><small>معاينة محرك الفيزياء · 1.0 تجريبي</small><p>حرّك إصبعك داخل اللوحة لتغيير زاوية التصويب. أو اختر تحريك القطع لتجربة تشكيل آخر. هذه معاينة مستقلة، وليست طبقة فوق لعبة أخرى.</p></header>
+<section class="board"><canvas id="board" width="720" height="720" aria-label="لوحة تدريب تفاعلية — المس لتحريك خط التصويب"></canvas></section>
+<div class="legend"><span><i class="swatch" style="background:#159bbc"></i> المضرب</span><span><i class="swatch" style="background:#128767"></i> مسارات القطع</span><span><i class="swatch" style="background:#c82d58"></i> الملكة</span><span id="stats"></span></div>
+<section class="controls">
+<div class="buttons"><button id="mode">الوضع: التصويب</button><button id="reset">إعادة القطع</button></div>
+<div class="line"><label for="power">قوة الضربة</label><input id="power" type="range" min="1" max="2.6" step=".01" value="1.65"><output id="powerv">1.65</output></div>
+<div class="line"><label for="drag">الاحتكاك</label><input id="drag" type="range" min=".35" max="2" step=".01" value="1.10"><output id="dragv">1.10</output></div>
+<div class="line"><label for="wall">ارتداد الجدار</label><input id="wall" type="range" min=".5" max=".98" step=".01" value=".84"><output id="wallv">0.84</output></div>
+</section><p>توقع تقريبي بمعاملات قابلة للضبط، ولا يمثل محرك أي لعبة تجارية. يعمل دون شبكة.</p>
+</main>
+<script>
+"use strict";
+const EPS=1e-8,PUSH=.000005,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function contact(x,y,vx,vy,r){let a=vx*vx+vy*vy,b=x*vx+y*vy,c=x*x+y*y-r*r;if(a<EPS||b>=-EPS)return Infinity;if(c<=0)return 0;let d=b*b-a*c;if(d<0)return Infinity;return c/(-b+Math.sqrt(d))}
+function simulate(discs,dx,dy,speed,drag,wall){
+ const b=discs.map(d=>({...d,m:d.kind===3?1.45:1,vx:0,vy:0,active:true,points:[{x:d.x,y:d.y}],pocketed:false}));
+ const len=Math.hypot(dx,dy);if(len<EPS)return b;
+ b[0].vx=dx/len*speed;b[0].vy=dy/len*speed;
+ let elapsed=0,events=0;
+ const px=[.04,.96,.04,.96],py=[.04,.04,.96,.96];
+ while(events<100&&elapsed<5-EPS){
+   let fastest=Math.max(...b.map(a=>a.active?Math.hypot(a.vx,a.vy):0));if(fastest<.018)break;
+   let remaining=Math.min(5-elapsed,Math.log(fastest/.018)/drag);
+   let best=-Math.expm1(-drag*remaining)/drag,kind=0,first=-1,second=-1;if(best<EPS)break;
+   for(let i=0;i<b.length;i++){
+    const a=b[i];if(!a.active)continue;
+    let t=a.vx>EPS?(1-a.r-a.x)/a.vx:a.vx<-EPS?(a.r-a.x)/a.vx:Infinity;
+    if(t>=-EPS&&t<best){best=Math.max(0,t);first=i;kind=2}
+    t=a.vy>EPS?(1-a.r-a.y)/a.vy:a.vy<-EPS?(a.r-a.y)/a.vy:Infinity;
+    if(t>=-EPS&&t<best){best=Math.max(0,t);first=i;kind=3}
+    for(let k=0;k<4;k++){t=contact(a.x-px[k],a.y-py[k],a.vx,a.vy,.047);if(Number.isFinite(t)&&t<=best){best=t;first=i;kind=4}}
+    for(let j=i+1;j<b.length;j++){let c=b[j];if(!c.active)continue;t=contact(a.x-c.x,a.y-c.y,a.vx-c.vx,a.vy-c.vy,a.r+c.r);if(t<best){best=t;first=i;second=j;kind=1}}
+   }
+   let f=Math.max(EPS,1-drag*best);elapsed+=-Math.log(f)/drag;
+   for(let a of b)if(a.active){a.x=clamp(a.x+a.vx*best,a.r,1-a.r);a.y=clamp(a.y+a.vy*best,a.r,1-a.r);a.vx*=f;a.vy*=f;let p=a.points.at(-1);if(Math.hypot(p.x-a.x,p.y-a.y)>.00012)a.points.push({x:a.x,y:a.y})}
+   if(kind===0||first<0)break;
+   let a=b[first];
+   if(kind===4){a.active=false;a.vx=a.vy=0;a.pocketed=true}
+   else if(kind===2){a.vx=-a.vx*wall;a.x=clamp(a.x,a.r+PUSH,1-a.r-PUSH)}
+   else if(kind===3){a.vy=-a.vy*wall;a.y=clamp(a.y,a.r+PUSH,1-a.r-PUSH)}
+   else{
+    let c=b[second],nx=c.x-a.x,ny=c.y-a.y,d=Math.hypot(nx,ny);
+    if(d<EPS){nx=1;ny=0;d=EPS}else{nx/=d;ny/=d}
+    let approach=(a.vx-c.vx)*nx+(a.vy-c.vy)*ny;
+    if(approach>0){let impulse=1.88*approach/(1/a.m+1/c.m);a.vx-=impulse*nx/a.m;a.vy-=impulse*ny/a.m;c.vx+=impulse*nx/c.m;c.vy+=impulse*ny/c.m}
+    let shift=Math.max(PUSH,a.r+c.r-d+PUSH),w=c.m/(a.m+c.m);
+    a.x=clamp(a.x-nx*shift*w,a.r,1-a.r);a.y=clamp(a.y-ny*shift*w,a.r,1-a.r);c.x=clamp(c.x+nx*shift*(1-w),c.r,1-c.r);c.y=clamp(c.y+ny*shift*(1-w),c.r,1-c.r);
+   }events++;
+ }
+ return b;
+}
+const canvas=document.getElementById("board"),c=canvas.getContext("2d"),S=720;
+const $=id=>document.getElementById(id);
+let discs=[],dx=0,dy=-1,mode=0,moving=-1,pending=false;
+function reset(){discs=[{x:.5,y:.84,r:.032,kind:3},{x:.5,y:.5,r:.025,kind:2}];for(let i=0;i<6;i++){let a=i*Math.PI/3;discs.push({x:.5+.057*Math.cos(a),y:.5+.057*Math.sin(a),r:.025,kind:i%2})}for(let i=0;i<12;i++){let a=(i+.5)*Math.PI/6;discs.push({x:.5+.113*Math.cos(a),y:.5+.113*Math.sin(a),r:.025,kind:i%2})}dx=0;dy=-1;schedule()}
+function schedule(){if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;draw()})}}
+function circle(x,y,r,fill,stroke,width=2){c.beginPath();c.arc(x*S,y*S,r*S,0,Math.PI*2);if(fill){c.fillStyle=fill;c.fill()}if(stroke){c.strokeStyle=stroke;c.lineWidth=width;c.stroke()}}
+function draw(){
+ c.clearRect(0,0,S,S);c.fillStyle="#d4a76a";c.fillRect(0,0,S,S);
+ let g=c.createRadialGradient(360,340,50,360,360,450);g.addColorStop(0,"#f3deaa");g.addColorStop(1,"#e4c48e");c.fillStyle=g;c.fillRect(18,18,S-36,S-36);
+ for(let i=0;i<4;i++)circle(i%2?.96:.04,i<2?.04:.96,.047,"#473427","#8f6b43",3);
+ circle(.5,.5,.16,null,"#99845d",2);circle(.5,.5,.13,null,"#a08c67",1.5);
+ c.strokeStyle="#9f845b";c.lineWidth=2;for(let y of [.16,.84]){c.beginPath();c.moveTo(.17*S,y*S);c.lineTo(.83*S,y*S);c.stroke();circle(.17,y,.018,null,"#9f845b");circle(.83,y,.018,null,"#9f845b")}
+ let tracks=simulate(discs,dx,dy,+$("power").value,+$("drag").value,+$("wall").value);
+ let movers=0,pockets=0;
+ for(let a of tracks){if(a.points.length<2)continue;movers++;if(a.pocketed)pockets++;
+  c.strokeStyle=a.kind===3?"#159bbc":a.kind===2?"#c82d58":"#128767";c.lineWidth=a.kind===3?4:3;c.lineJoin="round";c.lineCap="round";c.setLineDash(a.kind===3?[]:[8,6]);c.beginPath();a.points.forEach((p,i)=>i?c.lineTo(p.x*S,p.y*S):c.moveTo(p.x*S,p.y*S));c.stroke();c.setLineDash([]);let end=a.points.at(-1);circle(end.x,end.y,a.pocketed?.009:.005,null,c.strokeStyle,2)}
+ for(let d of discs){const fill=["#333039","#fdf4dc","#c33a51","#176d89"][d.kind];circle(d.x+.002,d.y+.003,d.r,"#86643a55");circle(d.x,d.y,d.r,fill,"#785c3e",1.2);circle(d.x,d.y,d.r*.76,null,d.kind===0?"#67616b":"#997c6b",1.4)}
+ $("stats").textContent="قطع متحركة: "+movers+" · جيوب متوقعة: "+pockets;
+}
+function pos(e){let r=canvas.getBoundingClientRect();return {x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)}}
+function update(e,down){let p=pos(e);if(mode===0){dx=p.x-discs[0].x;dy=p.y-discs[0].y;}else{
+ if(down){moving=-1;let distance=.075;discs.forEach((d,i)=>{let q=Math.hypot(d.x-p.x,d.y-p.y);if(q<distance){moving=i;distance=q}})}
+ if(moving>=0){let d=discs[moving],x=clamp(p.x,d.r,1-d.r),y=clamp(p.y,d.r,1-d.r);if(!discs.some((q,i)=>i!==moving&&Math.hypot(q.x-x,q.y-y)<q.r+d.r+.001)){d.x=x;d.y=y}}
+ }schedule()}
+canvas.addEventListener("pointerdown",e=>{canvas.setPointerCapture(e.pointerId);update(e,true)});
+canvas.addEventListener("pointermove",e=>{if(canvas.hasPointerCapture(e.pointerId))update(e,false)});
+canvas.addEventListener("pointerup",()=>{moving=-1});
+$("mode").onclick=()=>{mode=1-mode;$("mode").textContent=mode?"الوضع: تحريك القطع":"الوضع: التصويب"};
+$("reset").onclick=reset;
+for(let key of ["power","drag","wall"]){$(key).oninput=()=>{$(key+"v").textContent=(+$(key).value).toFixed(2);schedule()}}
+reset();
+</script></body></html>

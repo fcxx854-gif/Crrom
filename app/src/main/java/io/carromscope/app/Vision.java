@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** Local, conservative computer vision on a calibrated square board.
+/** Local, conservative computer vision on an automatically located square board.
  * No screenshots leave the phone. Thresholds are configurable; the detector
  * intentionally refuses shots it cannot identify instead of guessing. */
 public final class Vision {
@@ -26,7 +26,8 @@ public final class Vision {
         double x,y,r,score;int kind;
         Candidate(double x,double y,double r,double score,int kind){this.x=x;this.y=y;this.r=r;this.score=score;this.kind=kind;}
     }
-    private int[] labels=new int[0], queue=new int[0], luminance=new int[0], distances=new int[0];
+    private int[] labels=new int[0], queue=new int[0], luminance=new int[0], distances=new int[0], votes=new int[0];
+    private int[] frameRgb;
     private static int lum(int c){return (77*(c>>16&255)+150*(c>>8&255)+29*(c&255))>>8;}
     private static int max3(int a,int b,int c){return Math.max(a,Math.max(b,c));}
     private static int min3(int a,int b,int c){return Math.min(a,Math.min(b,c));}
@@ -44,7 +45,8 @@ public final class Vision {
     public Scene analyze(int[] pixels,int size,Settings s){
         if(size<80||pixels.length<size*size)throw new IllegalArgumentException("invalid board image");
         int n=size*size;
-        if(labels.length!=n){labels=new int[n];queue=new int[n];luminance=new int[n];distances=new int[n];}
+        frameRgb=pixels;
+        if(labels.length!=n){labels=new int[n];queue=new int[n];luminance=new int[n];distances=new int[n];votes=new int[n];}
         int[] hist=new int[256];int count=0;
         for(int y=size/8;y<size*7/8;y+=5)for(int x=size/8;x<size*7/8;x+=5){hist[lum(pixels[y*size+x])]++;count++;}
         int median=150, total=0;
@@ -83,13 +85,16 @@ public final class Vision {
             double cscore=symmetry*.27+radial*.50+Math.max(0,1-Math.abs(fill-.74)*2)*.23;
             candidates.add(new Candidate(cx,cy,r/size,cscore,cls));
         }
+        // A second, shape-based detector catches patterned discs/strikers when
+        // their interiors do not form one connected color component.
+        addCircularCandidates(pixels,size,s,median,candidates);
         candidates.sort(Comparator.comparingDouble((Candidate c)->c.score).reversed());
         List<Physics.Disc> discs=new ArrayList<>();
         Candidate striker=null;double best=-1;
         for(Candidate c:candidates){
-            boolean inBaseline=s.bottom?c.y>.72:c.y<.28;
+            boolean inBaseline=s.bottom?c.y>.69:c.y<.31;
             double rfit=Math.abs(c.r-s.strikerRadius)/s.strikerRadius;
-            if(inBaseline&&rfit<.36&&(c.kind==4||c.r>s.coinRadius*1.10)){
+            if(inBaseline&&rfit<.40&&(c.kind==4||c.r>s.coinRadius*1.10)){
                 double baseline=s.bottom?.85:.15;
                 double score=c.score-.65*rfit-.55*Math.abs(c.y-baseline)+(c.kind==4?.19:0);
                 if(score>best){best=score;striker=c;}
@@ -97,6 +102,7 @@ public final class Vision {
         }
         for(Candidate c:candidates){
             if(c==striker||c.kind==4||c.r<s.coinRadius*.65||c.r>s.coinRadius*1.38)continue;
+            if(striker!=null&&Math.hypot(c.x-striker.x,c.y-striker.y)<Math.max(c.r,striker.r)*1.2)continue;
             boolean duplicate=false;
             for(Physics.Disc d:discs)if(Math.hypot(c.x-d.x,c.y-d.y)<s.coinRadius*1.5){duplicate=true;break;}
             if(!duplicate&&discs.size()<19){int kind=c.kind==1?Physics.DARK:c.kind==2?Physics.LIGHT:Physics.QUEEN;
@@ -136,6 +142,79 @@ public final class Vision {
         }
         candidates.addAll(chosen);
     }
+    private static int colorDistance(int a,int b){
+        return (Math.abs((a>>16&255)-(b>>16&255))+Math.abs((a>>8&255)-(b>>8&255))+Math.abs((a&255)-(b&255)))/3;
+    }
+    private static int channel(int p,int shift){return p>>shift&255;}
+    private static int at(int[] p,int n,double x,double y){
+        int i=(int)Math.round(x),j=(int)Math.round(y);if(i<0||j<0||i>=n||j>=n)return 0;
+        return p[j*n+i];
+    }
+    private void addCircularCandidates(int[] rgb,int n,Settings s,double bg,ArrayList<Candidate> candidates){
+        java.util.Arrays.fill(votes,0);
+        double coin=s.coinRadius*n,str=s.strikerRadius*n;
+        int[] radii={(int)Math.round(coin*.85),(int)Math.round(coin),(int)Math.round(coin*1.16),(int)Math.round(str),(int)Math.round(str*1.12)};
+        int margin=(int)(n*.055);
+        for(int y=margin;y<n-margin;y++)for(int x=margin;x<n-margin;x++){
+            int p=y*n+x;
+            if(isOverlay(rgb[p]))continue;
+            int gx=0,gy=0,best=0;
+            for(int shift=0;shift<=16;shift+=8){
+                int dx=channel(rgb[p+1],shift)-channel(rgb[p-1],shift);
+                int dy=channel(rgb[p+n],shift)-channel(rgb[p-n],shift);
+                int m=dx*dx+dy*dy;if(m>best){best=m;gx=dx;gy=dy;}
+            }
+            if(best<34*34)continue;
+            double scale=1/Math.sqrt(best),ux=gx*scale,uy=gy*scale;
+            for(int radius:radii){
+                if(radius<4)continue;
+                for(int sign=-1;sign<=1;sign+=2){
+                    int xx=(int)Math.round(x+sign*radius*ux),yy=(int)Math.round(y+sign*radius*uy);
+                    if(xx>margin&&xx<n-margin&&yy>margin&&yy<n-margin)votes[yy*n+xx]++;
+                }
+            }
+        }
+        ArrayList<Candidate> extra=new ArrayList<>();
+        for(int y=margin;y<n-margin;y++)for(int x=margin;x<n-margin;x++){
+            int p=y*n+x,v=votes[p];if(v<10||v<votes[p-1]||v<votes[p+1]||v<votes[p-n]||v<votes[p+n])continue;
+            double cx=(double)x/n,cy=(double)y/n;
+            boolean duplicate=false;
+            for(Candidate c:candidates)if(Math.hypot(cx-c.x,cy-c.y)<Math.min(c.r,s.coinRadius)*.9){duplicate=true;break;}
+            if(duplicate)continue;
+            Candidate bestShape=null;
+            for(int radius:radii){
+                if(radius<4)continue;
+                int good=0;double sum=0,insideLum=0,outsideLum=0;int[] kinds=new int[5];
+                for(int k=0;k<20;k++){
+                    double a=2*Math.PI*k/20,ux=Math.cos(a),uy=Math.sin(a);
+                    int inner=at(rgb,n,x+ux*radius*.72,y+uy*radius*.72);
+                    int outer=at(rgb,n,x+ux*radius*1.22,y+uy*radius*1.22);
+                    if(isOverlay(inner)||isOverlay(outer))continue;
+                    int c=colorDistance(inner,outer);if(c>20)good++;
+                    sum+=Math.min(c,95);insideLum+=lum(inner);outsideLum+=lum(outer);
+                    kinds[classify(inner,bg,s)]++;
+                }
+                if(good<13||sum/20<26)continue;
+                int cls=0;for(int k=1;k<5;k++)if(kinds[k]>kinds[cls])cls=k;
+                double relative=(insideLum-outsideLum)/20;
+                boolean inBaseline=s.bottom?cy>.69:cy<.31;
+                boolean likelyStriker=inBaseline&&radius>coin*1.12&&Math.abs(radius-str)<str*.38;
+                if(likelyStriker)cls=4;
+                else if(cls==0){if(relative>14)cls=2;else if(relative<-18)cls=1;else continue;}
+                if(cls==4&&!likelyStriker)continue;
+                double quality=.56+good/20.0*.22+Math.min(.16,sum/20/400);
+                Candidate c=new Candidate(cx,cy,radius/(double)n,quality,cls);
+                if(bestShape==null||quality>bestShape.score)bestShape=c;
+            }
+            if(bestShape!=null)extra.add(bestShape);
+        }
+        extra.sort(Comparator.comparingDouble((Candidate c)->c.score).reversed());
+        for(Candidate c:extra){
+            boolean dup=false;for(Candidate other:candidates)
+                if(Math.hypot(c.x-other.x,c.y-other.y)<Math.max(c.r,other.r)*1.25){dup=true;break;}
+            if(!dup&&candidates.size()<30)candidates.add(c);
+        }
+    }
     private double radialSupport(int[] rgb,int n,double x,double y,double r,double bg,Settings s,int cls){
         int hit=0;
         for(int k=0;k<16;k++){
@@ -151,39 +230,60 @@ public final class Vision {
         int nAngles=181;
         double[] scores=new double[nAngles];
         int[] support=new int[nAngles];
-        // Rays point toward the far side, allowing almost-horizontal shots.
         for(int i=0;i<nAngles;i++){
             double angle=(s.bottom?-Math.PI:0)+Math.PI*i/(nAngles-1);
-            double ux=Math.cos(angle),uy=Math.sin(angle);double sum=0;int valid=0,strong=0;
-            double step=Math.max(2,n*.006);
-            for(double dist=st.r*n+step*2;dist<n*.40;dist+=step){
+            double ux=Math.cos(angle),uy=Math.sin(angle);
+            // The baseline itself is not an aiming guide.
+            if(Math.abs(uy)<.035)continue;
+            double step=Math.max(2,n*.006),sum=0,best=0;int valid=0,strong=0,bestStrong=0;
+            for(double dist=st.r*n+step*2;dist<n*.46;dist+=step){
                 double x=cx+ux*dist,y=cy+uy*dist;
-                if(x<n*.07||x>n*.93||y<n*.07||y>n*.93)break;
+                if(x<n*.06||x>n*.94||y<n*.06||y>n*.94)break;
                 boolean blocked=false;
                 for(int j=0;j<discs.size();j++)if(j!=si){
                     Physics.Disc d=discs.get(j);
-                    if(Math.hypot(x-d.x*n,y-d.y*n)<d.r*n+step*1.5){blocked=true;break;}
+                    if(Math.hypot(x-d.x*n,y-d.y*n)<d.r*n+step*.7){blocked=true;break;}
                 }
                 if(blocked)break;
-                double lateral=Math.max(3,n*.011);
-                double left=sample(x-uy*lateral,y+ux*lateral,n),right=sample(x+uy*lateral,y-ux*lateral,n);
-                double center=Math.max(sample(x,y,n),Math.max(sample(x-uy,y+ux,n),sample(x+uy,y-ux,n)));
-                double diff=center-Math.max(left,right);
-                // A bright thin guide must contrast with both neighbors.
-                double response=Math.max(0,Math.min(1,(diff-12)/75.0));
-                if(response>.20)strong++;sum+=response;valid++;
+                double lateral=Math.max(3,n*.012);
+                int l=at(frameRgb,n,x-uy*lateral,y+ux*lateral);
+                int r=at(frameRgb,n,x+uy*lateral,y-ux*lateral);
+                double strength=0;
+                for(int offset=-1;offset<=1;offset++){
+                    int a=at(frameRgb,n,x-uy*offset,y+ux*offset);
+                    if(isOverlay(a)||isOverlay(l)||isOverlay(r))continue;
+                    strength=Math.max(strength,guideResponse(a,l,r));
+                }
+                if(strength>.18)strong++;
+                sum+=strength;valid++;
+                // Short and dotted guides are common. Score the strongest prefix
+                // instead of diluting a visible guide by sampling far beyond it.
+                if(valid>=6&&strong>=4){
+                    double v=sum/valid*Math.min(1,strong/7.0);
+                    if(v>best){best=v;bestStrong=strong;}
+                }
             }
-            scores[i]=valid>=7?sum/valid*Math.min(1,strong/6.0):0;
-            support[i]=strong;
+            scores[i]=best;support[i]=bestStrong;
         }
         int best=0;for(int i=1;i<nAngles;i++)if(scores[i]>scores[best])best=i;
-        double rival=0;
-        for(int i=0;i<nAngles;i++)if(Math.abs(i-best)>6)rival=Math.max(rival,scores[i]);
-        boolean found=scores[best]>=s.minAimConfidence&&support[best]>=5&&scores[best]-rival>.045;
+        double rival=0;for(int i=0;i<nAngles;i++)if(Math.abs(i-best)>7)rival=Math.max(rival,scores[i]);
+        boolean found=scores[best]>=Math.max(.13,s.minAimConfidence*.82)&&support[best]>=4&&scores[best]-rival>.032;
         double offset=0;
         if(best>0&&best<nAngles-1){double l=scores[best-1],m=scores[best],r=scores[best+1],d=l-2*m+r;if(Math.abs(d)>1e-5)offset=Math.max(-.5,Math.min(.5,.5*(l-r)/d));}
         double angle=(s.bottom?-Math.PI:0)+Math.PI*(best+offset)/(nAngles-1);
         return new Scene(discs,si,Math.cos(angle),Math.sin(angle),scores[best],found);
     }
-    private int sample(double x,double y,int n){int ix=(int)Math.round(x),iy=(int)Math.round(y);if(ix<0||iy<0||ix>=n||iy>=n)return 0;return luminance[iy*n+ix];}
+    static double guideResponse(int c,int l,int r){
+        int rr=c>>16&255,g=c>>8&255,b=c&255;
+        double bright=lum(c)-Math.max(lum(l),lum(r));
+        double whiteResponse=Math.max(0,Math.min(1,(bright-8)/67.0));
+        // Yellow/orange aiming arrows can be darker than a pale wooden board.
+        boolean warm=rr>145&&g>72&&rr-b>50&&g-b>25;
+        double contrast=Math.min(colorDistance(c,l),colorDistance(c,r));
+        int sat=Math.max(rr,Math.max(g,b))-Math.min(rr,Math.min(g,b));
+        int lSat=max3(l>>16&255,l>>8&255,l&255)-min3(l>>16&255,l>>8&255,l&255);
+        int rSat=max3(r>>16&255,r>>8&255,r&255)-min3(r>>16&255,r>>8&255,r&255);
+        double warmResponse=warm&&sat>Math.max(lSat,rSat)+18?Math.min(1,Math.max(0,(contrast-10)/63.0)):0;
+        return Math.max(whiteResponse,warmResponse);
+    }
 }

@@ -37,18 +37,16 @@ public final class MainActivity extends Activity {
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(bg);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(24),dp(22),dp(24));root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);sc.addView(root);setContentView(sc);
         TextView name=txt("CarromScope",30,ink);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);name.setGravity(Gravity.RIGHT);root.addView(name);
-        root.addView(txt("توقع المسارات · 1.0.2 تجريبي",14,accent));space(18);
+        root.addView(txt("توقع المسارات · 1.1.0 تجريبي",14,accent));space(18);
         state=txt("",14,muted);root.addView(state);space(10);
         LinearLayout launch=panel();
         button(launch,"تشغيل الطبقة العائمة",true,v->startScope());
         button(launch,"فتح Carrom المثبّتة",false,v->openGame());
-        button(launch,"معايرة حدود اللوحة",false,v->command(ScopeService.CALIBRATE));
-        button(launch,"وضع التصويب اليدوي باللمس",false,v->command(ScopeService.MANUAL));
-        button(launch,"العودة إلى الرصد التلقائي",false,v->command(ScopeService.AUTO));
+        button(launch,"إعادة البحث التلقائي",false,v->command(ScopeService.RESCAN));
         button(launch,"إيقاف الالتقاط",false,v->{if(ScopeService.running)command(ScopeService.STOP);});
         space(14);
         LinearLayout help=panel();heading(help,"طريقة الاستخدام");
-        help.addView(txt("١. اسمح بالظهور فوق التطبيقات والتقاط الشاشة كاملة.\n٢. افتح اللعبة من الزر أعلاه، ثم افتح لوحة تدريب واختر «معايرة» من إشعار CarromScope.\n٣. المسَ زاويتين متقابلتين من حدّي اللوحة الداخليين.\n٤. إذا كان دليل التصويب مرئيًا، تتغير المسارات مع اتجاهه. يمكن تجربة اللمس اليدوي من الإشعار.",15,muted));
+        help.addView(txt("١. اسمح بالظهور فوق التطبيقات والتقاط الشاشة كاملة.\n٢. افتح اللعبة ثم لوحة التدريب؛ يكتشف التطبيق حدود اللوحة والقطع تلقائيًا.\n٣. حرّك التصويب داخل اللعبة بالطريقة المعتادة. تظهر التوقعات عند قراءة دليل التصويب.\n٤. إذا لم تظهر الحدود، اختر «إعادة البحث» من الإشعار.",15,muted));
         space(14);
         LinearLayout tune=panel();heading(tune,"ضبط التوقع");
         Switch side=new Switch(this);side.setText("المضرب أسفل اللوحة");side.setTextColor(ink);side.setChecked(prefs.getBoolean("bottom",true));side.setOnCheckedChangeListener((b,c)->prefs.edit().putBoolean("bottom",c).apply());tune.addView(side);
@@ -63,7 +61,7 @@ public final class MainActivity extends Activity {
         LinearLayout demo=panel();heading(demo,"تجربة محرك الفيزياء");
         demo.addView(txt("اسحب بإصبعك على اللوحة التجريبية لتغيير اتجاه التوقع دون التقاط الشاشة.",14,muted));
         DemoView board=new DemoView(this);demo.addView(board,new LinearLayout.LayoutParams(-1,dp(330)));space(14);
-        root.addView(txt("خصوصية: يعمل محليًا ولا يرسل صور الشاشة. النسخة التجريبية تحتاج ضبطًا بصريًا على لوحة لعب حقيقية. استخدمها في التدريب فقط وبما يوافق قواعد اللعبة.",13,muted));
+        root.addView(txt("خصوصية: يعمل محليًا ولا يرسل صور الشاشة. النسخة التجريبية تحتاج اختبارًا على لوحة لعب حقيقية. استخدمها في التدريب فقط وبما يوافق قواعد اللعبة.",13,muted));
         updateState();
     }
     @Override protected void onResume(){super.onResume();ui.removeCallbacks(refreshState);ui.post(refreshState);}
@@ -96,7 +94,7 @@ public final class MainActivity extends Activity {
     }
     private void requestCapture(){
         MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
-        // Android 14 offers single-app capture; request default display to keep the calibration coordinates correct.
+        // Android 14 offers single-app capture; request default display to keep the screen coordinates correct.
         Intent i;
         if(Build.VERSION.SDK_INT>=34)i=m.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay());
         else i=m.createScreenCaptureIntent();
@@ -108,7 +106,7 @@ public final class MainActivity extends Activity {
         if(r==CAPTURE_REQUEST&&code==RESULT_OK&&data!=null){
             Intent i=new Intent(this,ScopeService.class).setAction(ScopeService.START).putExtra("resultCode",code).putExtra("captureData",data);
             try{startForegroundService(i);}catch(RuntimeException e){Toast.makeText(this,"تعذر تشغيل الخدمة؛ حاول مجددًا",Toast.LENGTH_LONG).show();return;}
-            Toast.makeText(this,"افتح لوحة التدريب ثم عاير من الإشعار",Toast.LENGTH_LONG).show();
+            Toast.makeText(this,"افتح لوحة التدريب؛ يبدأ البحث تلقائيًا",Toast.LENGTH_LONG).show();
         }
     }
     private void command(String action){

@@ -48,6 +48,39 @@ public final class EngineTest {
         require(cluster.discs.size()==4,"touching discs separated");
         Arrays.fill(image,0xffd2b27a);disc(image,n,.5,.84,.032,0xff485cff);
         require(!v.analyze(image,n,new Vision.Settings()).hasAim,"no false aim on blank board");
+        // A dotted orange guide on pale wood, with a patterned striker.
+        Arrays.fill(image,0xffe0c99c);
+        disc(image,n,.5,.84,.032,0xff2536aa);disc(image,n,.5,.84,.020,0xffddd8e8);
+        disc(image,n,.42,.47,.025,0xff343434);
+        disc(image,n,.58,.42,.025,0xfffaf8ee);
+        for(int i=0;i<12;i++){
+            double t=.052+i*.016;
+            disc(image,n,.5+t*.6,.84-t*.8,.0038,0xffffa524);
+        }
+        Vision.Scene warm=v.analyze(image,n,new Vision.Settings());
+        System.out.printf(Locale.US,"Orange dotted guide: discs=%d striker=%d aim=%b vector=(%.3f,%.3f) conf=%.3f%n",warm.discs.size(),warm.striker,warm.hasAim,warm.dx,warm.dy,warm.confidence);
+        require(warm.striker>=0&&warm.hasAim&&Math.abs(warm.dx-.6)<.07&&Math.abs(warm.dy+.8)<.07,"patterned striker and orange guide");
+        BoardLocator locator=new BoardLocator();
+        for(int k=0;k<3;k++){
+            int w=210,h=460,side=184+k*6,x=(w-side)/2+2,y=105+k*37;
+            int[] full=new int[w*h];Arrays.fill(full,0xff343d4a);
+            for(int yy=y;yy<y+side;yy++)for(int xx=x;xx<x+side;xx++){
+                int color=k==1?0xffb98950:0xffd9bd88;
+                double inset=side*.044,r=side*.032;
+                for(int u=0;u<2;u++)for(int z=0;z<2;z++){
+                    double cx=x+(u==0?inset:side-inset),cy=y+(z==0?inset:side-inset);
+                    if(Math.hypot(xx-cx,yy-cy)<r)color=0xff292527;
+                }
+                full[yy*w+xx]=color;
+            }
+            BoardLocator.Match match=locator.locate(full,w,h);
+            require(match!=null,"automatic board located");
+            System.out.printf(Locale.US,"Board %d: x=%d y=%d side=%d expected=%d,%d,%d confidence=%.3f%n",k,match.x,match.y,match.side,x,y,side,match.confidence);
+            require(Math.abs(match.x-x)<=5&&Math.abs(match.y-y)<=5&&Math.abs(match.side-side)<=8,"board geometry within tolerance");
+        }
+        int[] emptyScreen=new int[210*460];Arrays.fill(emptyScreen,0xff998a76);
+        require(locator.locate(emptyScreen,210,460)==null,"no false board on empty screen");
+        System.out.println("Board locator: 4 screen scenarios passed.");
         start=System.nanoTime();for(int i=0;i<120;i++)v.analyze(image,n,new Vision.Settings());
         System.out.printf(Locale.US,"Vision: synthetic tests passed; %.2f ms/frame on this host (not Android FPS).%n",(System.nanoTime()-start)/120e6);
     }

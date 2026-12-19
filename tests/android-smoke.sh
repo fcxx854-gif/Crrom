@@ -53,6 +53,17 @@ PYTAP
   ) || return 1
   adb shell input tap $point
 }
+# No game is installed on this emulator. The picker must not start capture.
+if tap_text 'اختيار اللعبة وبدء الرصد'; then
+  sleep 1
+  dump_ui tests/smoke-output/picker.xml
+  grep -q 'لم تظهر نسخة متاحة' tests/smoke-output/picker.xml
+  adb shell input keyevent KEYCODE_BACK
+  sleep 1
+  echo 'PASS: empty game picker on Android 12.'
+else
+  echo 'Picker not verified.'
+fi
 if tap_text 'تشغيل الطبقة العائمة'; then
   sleep 2
 else

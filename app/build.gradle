@@ -6,8 +6,8 @@ android {
         applicationId 'io.carromscope.app'
         minSdk 26
         targetSdk 34
-        versionCode 130
-        versionName '1.3.0-experimental'
+        versionCode 140
+        versionName '1.4.0-experimental'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

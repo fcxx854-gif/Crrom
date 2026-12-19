@@ -1,6 +1,11 @@
 package io.carromscope.app;
 
 import android.Manifest;
+import android.app.AlertDialog;
+import android.content.pm.LauncherActivityInfo;
+import android.content.pm.LauncherApps;
+import android.os.UserHandle;
+import java.util.ArrayList;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.ActivityNotFoundException;
@@ -33,14 +38,18 @@ public final class MainActivity extends Activity {
     };
     private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
     @Override public void onCreate(Bundle saved){
-        super.onCreate(saved);prefs=Prefs.get(this);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
+        super.onCreate(saved);
+        if(saved!=null){pendingProfile=saved.getParcelable("chosenProfile");launchDeadline=saved.getLong("deadline");}
+        prefs=Prefs.get(this);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(bg);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(24),dp(22),dp(24));root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);sc.addView(root);setContentView(sc);
         TextView name=txt("CarromScope",30,ink);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);name.setGravity(Gravity.RIGHT);root.addView(name);
-        root.addView(txt("توقع المسارات · 1.3.0 تجريبي",14,accent));space(18);
+        root.addView(txt("توقع المسارات · 1.4.0 تجريبي",14,accent));space(18);
         state=txt("",14,muted);root.addView(state);space(10);
         LinearLayout launch=panel();
-        button(launch,"تشغيل الطبقة العائمة",true,v->startScope());
+        button(launch,"اختيار اللعبة وبدء الرصد",true,v->chooseGame());
+        launch.addView(txt("يعرض النسخ المثبّتة التي يتيحها أندرويد في الملف الحالي والملفات الإضافية. لا ينسخ اللعبة. قد يمنع ملف العمل التقاط الشاشة.",13,muted));
+        button(launch,"تشغيل الطبقة العائمة",false,v->{pendingProfile=null;launchDeadline=0;startScope();});
         button(launch,"فتح Carrom المثبّتة",false,v->openGame());
         button(launch,"إعادة البحث التلقائي",false,v->command(ScopeService.RESCAN));
         button(launch,"إيقاف الالتقاط",false,v->{if(ScopeService.running)command(ScopeService.STOP);});
@@ -68,8 +77,75 @@ public final class MainActivity extends Activity {
         root.addView(txt("خصوصية: يعمل محليًا ولا يرسل صور الشاشة. النسخة التجريبية تحتاج اختبارًا على لوحة لعب حقيقية. استخدمها في التدريب فقط وبما يوافق قواعد اللعبة.",13,muted));
         updateState();
     }
-    @Override protected void onResume(){super.onResume();ui.removeCallbacks(refreshState);ui.post(refreshState);}
-    @Override protected void onPause(){ui.removeCallbacks(refreshState);super.onPause();}
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        out.putParcelable("chosenProfile",pendingProfile);out.putLong("deadline",launchDeadline);
+    }
+    private static final String GAME="com.miniclip.carrom";
+    private UserHandle pendingProfile;
+    private long launchDeadline;
+    private boolean foreground;
+    private void chooseGame(){
+        LauncherApps apps=getSystemService(LauncherApps.class);
+        ArrayList<UserHandle> profiles=new ArrayList<>();
+        ArrayList<String> labels=new ArrayList<>();
+        UserHandle current=android.os.Process.myUserHandle();
+        if(getPackageManager().getLaunchIntentForPackage(GAME)!=null){
+            profiles.add(current);labels.add("Carrom · الملف الحالي");
+        }
+        if(apps!=null)try{
+            for(UserHandle user:apps.getProfiles()){
+                if(current.equals(user))continue;
+                try{
+                    if(findGame(apps,user)!=null){
+                        profiles.add(user);
+                        labels.add("Carrom · ملف إضافي "+(labels.size()+1));
+                    }
+                }catch(SecurityException|IllegalStateException ignored){/* inaccessible profile */}
+            }
+        }catch(SecurityException ignored){/* only the current user is visible */}
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setNegativeButton("إلغاء",null);
+        if(profiles.isEmpty()){
+            dialog.setTitle("لم تظهر نسخة متاحة").setMessage("ثبّت Carrom Pool أو فعّل الملف الذي توجد فيه اللعبة ثم أعد المحاولة. قد يخفي النظام بعض الملفات. لا ينشئ التطبيق نسخة جديدة.");
+        }else{
+            dialog.setTitle(ScopeService.running?"اختر اللعبة لفتحها":"اختر اللعبة لبدء الرصد وفتحها");
+            dialog.setItems(labels.toArray(new String[0]),(d,i)->{
+                pendingProfile=profiles.get(i);
+                if(ScopeService.running)launchSelected();else startScope();
+            });
+        }
+        dialog.show();
+    }
+    private android.content.ComponentName findGame(LauncherApps apps,UserHandle user){
+        for(LauncherActivityInfo item:apps.getActivityList(GAME,user)){
+            android.content.ComponentName name=item.getComponentName();
+            if(GAME.equals(name.getPackageName())&&apps.isActivityEnabled(name,user))return name;
+        }
+        return null;
+    }
+    private void launchSelected(){
+        UserHandle user=pendingProfile;pendingProfile=null;launchDeadline=0;
+        if(user==null)return;
+        if(android.os.Process.myUserHandle().equals(user)){openGame();return;}
+        try{
+            LauncherApps apps=getSystemService(LauncherApps.class);
+            android.content.ComponentName name=apps==null?null:findGame(apps,user);
+            if(name!=null){apps.startMainActivity(name,user,null,null);return;}
+        }catch(RuntimeException ignored){/* profile disabled or removed during consent */}
+        Toast.makeText(this,"تعذر فتح الملف المحدد. أوقف الالتقاط من الإشعار إذا انتهيت.",Toast.LENGTH_LONG).show();
+    }
+    private final Runnable waitForService=new Runnable(){
+        @Override public void run(){
+            if(!foreground||pendingProfile==null||launchDeadline==0)return;
+            if(android.os.SystemClock.elapsedRealtime()>=launchDeadline){
+                pendingProfile=null;launchDeadline=0;
+                Toast.makeText(MainActivity.this,"تأخر بدء الرصد. تحقق من حالة الالتقاط ثم اختر اللعبة مجددًا.",Toast.LENGTH_LONG).show();
+            }else if(ScopeService.running)launchSelected();
+            else ui.postDelayed(this,100);
+        }
+    };
+    @Override protected void onResume(){super.onResume();foreground=true;ui.post(waitForService);ui.removeCallbacks(refreshState);ui.post(refreshState);}
+    @Override protected void onPause(){foreground=false;ui.removeCallbacks(waitForService);ui.removeCallbacks(refreshState);super.onPause();}
     private void openGame(){
         // Launch the user's separately installed game via the standard Android launcher.
         // This is intentionally not virtualization, injection, or installation.
@@ -85,7 +161,7 @@ public final class MainActivity extends Activity {
         state.setTextColor(running?accent:muted);
     }
     private void startScope(){
-        if(ScopeService.running){Toast.makeText(this,"الخدمة تعمل بالفعل",Toast.LENGTH_SHORT).show();return;}
+        if(ScopeService.running){if(pendingProfile!=null){launchSelected();return;}Toast.makeText(this,"الخدمة تعمل بالفعل",Toast.LENGTH_SHORT).show();return;}
         if(!Settings.canDrawOverlays(this)){
             startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName())),OVERLAY_REQUEST);return;
         }
@@ -106,10 +182,18 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int r,int code,Intent data){
         super.onActivityResult(r,code,data);
-        if(r==OVERLAY_REQUEST&&Settings.canDrawOverlays(this))startScope();
+        if(r==OVERLAY_REQUEST){
+            if(Settings.canDrawOverlays(this))startScope();else pendingProfile=null;
+        }
+        if(r==CAPTURE_REQUEST&&(code!=RESULT_OK||data==null))pendingProfile=null;
         if(r==CAPTURE_REQUEST&&code==RESULT_OK&&data!=null){
             Intent i=new Intent(this,ScopeService.class).setAction(ScopeService.START).putExtra("resultCode",code).putExtra("captureData",data);
-            try{startForegroundService(i);}catch(RuntimeException e){Toast.makeText(this,"تعذر تشغيل الخدمة؛ حاول مجددًا",Toast.LENGTH_LONG).show();return;}
+            try{startForegroundService(i);}catch(RuntimeException e){pendingProfile=null;Toast.makeText(this,"تعذر تشغيل الخدمة؛ حاول مجددًا",Toast.LENGTH_LONG).show();return;}
+            if(pendingProfile!=null){
+                launchDeadline=android.os.SystemClock.elapsedRealtime()+6500;
+                if(foreground)ui.post(waitForService);
+                return;
+            }
             Toast.makeText(this,"افتح لوحة التدريب؛ يبدأ البحث تلقائيًا",Toast.LENGTH_LONG).show();
         }
     }

@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           SRC=app/build/outputs/apk/debug/app-debug.apk
-          APK=CarromScope_1.1.2-experimental.apk
+          APK=CarromScope_1.2.0-experimental.apk
           cp "$SRC" "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | tee apk-info.txt
@@ -53,9 +53,9 @@ jobs:
           sha256sum "$APK" | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: CarromScope_1.1.2-experimental
+          name: CarromScope_1.2.0-experimental
           path: |
-            CarromScope_1.1.2-experimental.apk
+            CarromScope_1.2.0-experimental.apk
             apk-info.txt
             SHA256SUMS.txt
           if-no-files-found: error
@@ -72,7 +72,7 @@ jobs:
           java-version: '17'
       - uses: actions/download-artifact@v4
         with:
-          name: CarromScope_1.1.2-experimental
+          name: CarromScope_1.2.0-experimental
           path: artifact
       - name: Enable KVM
         run: |
@@ -87,7 +87,7 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash tests/android-smoke.sh artifact/CarromScope_1.1.2-experimental.apk
+          script: bash tests/android-smoke.sh artifact/CarromScope_1.2.0-experimental.apk
       - name: Save emulator logs
         uses: actions/upload-artifact@v4
         if: always()

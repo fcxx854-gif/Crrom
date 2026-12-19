@@ -106,6 +106,37 @@ public final class EngineTest {
         require(!tracker.update(moving,2410).scene.hasAim,"cancel stale trajectories during motion");
         tracker.reset();require(!tracker.update(absent,2500).scene.hasAim,"reset clears preview");
         System.out.println("Scene tracker: 10 timing and motion checks passed.");
+        // A stationary rack must stay fixed through sensor jitter, while the
+        // guide and striker can change independently of the coin positions.
+        tracker.reset();tracker.update(good,3000);
+        for(int j=1;j<=40;j++){
+            double e=j%2==0?.002:-.002;
+            List<Physics.Disc> jitter=List.of(new Physics.Disc(.43+e,.46-e,.025+e,Physics.DARK),
+                new Physics.Disc(.52+e,.84-e,.035+e,Physics.STRIKER));
+            double angle=Math.atan2(-.8,.6)+e;
+            Vision.Scene stable=tracker.update(new Vision.Scene(jitter,1,Math.cos(angle),Math.sin(angle),.85,true),3000+j*40).scene;
+            require(stable.hasAim&&Math.abs(stable.dx-.6)<1e-6,"steady aim must not drift");
+            require(stable.discs.get(0).x==.43&&stable.discs.get(0).r==.025&&stable.discs.get(1).y==.84,"fixed markers");
+        }
+        Vision follow=new Vision();int size=432;int[] sample=new int[size*size];
+        for(int j=0;j<36;j++){
+            Arrays.fill(sample,0xffe9b682);
+            double x=j<18?.47:.56,angle=Math.toRadians(-115+j*1.5);
+            disc(sample,size,.24,.46,.026,0xff383838);
+            disc(sample,size,.78,.4,.026,0xfff5efdf);
+            disc(sample,size,x,.84,.035,0xff9e3816);
+            disc(sample,size,x,.84,.029,0xffdc5b17);
+            disc(sample,size,x,.84,.010,j%6<3?0xfffffaff:0xff874b30);
+            for(int k=0;k<13;k++){
+                double t=.21+.021*k;
+                disc(sample,size,x+Math.cos(angle)*t,.84+Math.sin(angle)*t,.0046,0xffffffff);
+            }
+            Vision.Scene turn=follow.analyze(sample,size,new Vision.Settings());
+            require(turn.hasAim&&turn.striker>=0,"dotted guide alone must track");
+            require(Math.abs(turn.discs.get(turn.striker).x-x)<.012,"follow striker relocation");
+            require(turn.dx*Math.cos(angle)+turn.dy*Math.sin(angle)>.998,"guide angle follows turn");
+        }
+        System.out.println("Stable rack: 40 jitter frames. Dotted guide: 36 turns and a striker relocation.");
         BoardLocator locator=new BoardLocator();
         for(int k=0;k<3;k++){
             int w=210,h=460,side=184+k*6,x=(w-side)/2+2,y=105+k*37;

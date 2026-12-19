@@ -39,6 +39,8 @@ public final class ScopeService extends Service {
     private WindowManager.LayoutParams lp;
     private int displayWidth,displayHeight;
     private volatile Bounds bounds;
+    private Bounds pendingBoard;
+    private volatile boolean markers=true;
     private volatile Output output;
     private final Vision vision=new Vision();
     private final SceneTracker tracker=new SceneTracker();
@@ -134,15 +136,19 @@ public final class ScopeService extends Service {
     private void publish(Output o,String text){
         output=o;status=text;ScopeView view=overlay;if(view!=null)view.postInvalidateOnAnimation();
     }
+    private static boolean similar(Bounds a,Bounds b){
+        return Math.abs(a.left-b.left)<.008f*a.width&&Math.abs(a.top-b.top)<.008f*a.height
+            &&Math.abs(a.width-b.width)<.012f*a.width;
+    }
     private void frame(ImageReader source){
         try(Image im=source.acquireLatestImage()){
             if(im==null||closed)return;
             long now=SystemClock.elapsedRealtime();
-            if(now-lastFrame<55)return;
+            if(now-lastFrame<(bounds==null?95:32))return;
             lastFrame=now;lastGoodFrame=now;
             int w=im.getWidth(),h=im.getHeight();Image.Plane[] planes=im.getPlanes();if(planes.length!=1)return;
             ByteBuffer buffer=planes[0].getBuffer();int stride=planes[0].getRowStride(),ps=planes[0].getPixelStride();if(ps<4)return;
-            if(rescan){rescan=false;bounds=null;lastScan=0;lastBoardSeen=0;tracker.reset();vision.reset();}
+            if(rescan){rescan=false;pendingBoard=null;bounds=null;lastScan=0;lastBoardSeen=0;tracker.reset();vision.reset();}
             if(now-lastScan>(bounds==null?420:900)){
                 lastScan=now;
                 float scale=Math.min(1f,PREVIEW/(float)Math.min(w,h));
@@ -160,14 +166,15 @@ public final class ScopeService extends Service {
                 if(match!=null){
                     Bounds found=new Bounds((float)(match.left/pw),(float)(match.top/ph),(float)(match.span/pw),(float)(match.span/ph),match.pocketInset,match.pocketRadius);
                     Bounds old=bounds;
-                    if(old==null||Math.abs(old.left-found.left)>.023f||Math.abs(old.top-found.top)>.013f||Math.abs(old.width-found.width)>.035f){
-                        bounds=found;tracker.reset();vision.reset();
+                    if(old==null){
+                        bounds=found;pendingBoard=null;tracker.reset();vision.reset();
+                    }else if(similar(old,found)){
+                        pendingBoard=null;
+                    }else if(pendingBoard!=null&&similar(pendingBoard,found)){
+                        bounds=found;pendingBoard=null;tracker.reset();vision.reset();
                     }else{
-                        // A stable camera mapping is just as important as the disc fit.
-                        float a=.30f;
-                        bounds=new Bounds(old.left+(found.left-old.left)*a,old.top+(found.top-old.top)*a,
-                                old.width+(found.width-old.width)*a,old.height+(found.height-old.height)*a,
-                                old.inset+(found.inset-old.inset)*a,old.pocketRadius+(found.pocketRadius-old.pocketRadius)*a);
+                        pendingBoard=found;
+                        lastScan=now-730;
                     }
                     lastBoardSeen=now;
                 }else if(now-lastBoardSeen>1400){bounds=null;tracker.reset();vision.reset();}
@@ -182,6 +189,7 @@ public final class ScopeService extends Service {
                 int pos=yIndices[y]*stride+xIndices[x]*ps;if(pos+2>=buffer.limit())return;
                 pixels[y*SIZE+x]=pixel(buffer,pos);
             }
+            markers=Prefs.get(this).getBoolean("markers",true);
             Vision.Scene raw=vision.analyze(pixels,SIZE,Prefs.vision(this));
             SceneTracker.Frame tracked=tracker.update(raw,now);Vision.Scene scene=tracked.scene;
             if(closed||rescan)return;
@@ -224,14 +232,16 @@ public final class ScopeService extends Service {
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);
             Output o=output;
-            if(o!=null){
+            if(o!=null&&markers&&o.result==null){
                 RectF r=screenRect(o.board);
                 paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0xffff28e6);
-                paint.setPathEffect(dash);c.drawRect(r,paint);paint.setPathEffect(null);
-                // Ring markers show precisely what the camera recognized.
-                if(o.result==null)for(Physics.Disc d:o.scene.discs){
+                // Keep the playing rails and the majority of each rim unobstructed.
+                paint.setStrokeWidth(dp(.85f));
+                paint.setStrokeCap(Paint.Cap.BUTT);
+                for(Physics.Disc d:o.scene.discs){
                     float x=r.left+(float)d.x*r.width(),y=r.top+(float)d.y*r.height();
-                    c.drawCircle(x,y,(float)d.r*r.width(),paint);
+                    float radius=Math.max(1,(float)d.r*r.width()-paint.getStrokeWidth()*.5f);
+                    for(int a=0;a<360;a+=90)c.drawArc(x-radius,y-radius,x+radius,y+radius,a,32,false,paint);
                 }
             }
             if(o!=null&&o.result!=null){
@@ -242,7 +252,7 @@ public final class ScopeService extends Service {
                     paint.setPathEffect(dash);
                     Path path=new Path();
                     for(int i=0;i<tr.points.size();i++){Physics.Point pt=tr.points.get(i);float x=r.left+(float)pt.x*r.width(),y=r.top+(float)pt.y*r.height();if(i==0){
-                            if(tr.kind==Physics.STRIKER){Physics.Point next=tr.points.get(1);double dx=next.x-pt.x,dy=next.y-pt.y,len=Math.hypot(dx,dy);double offset=Math.min(len,Math.max(o.scene.discs.get(o.scene.striker).r,.16));if(len>1e-6){x+=(float)(dx/len*offset*r.width());y+=(float)(dy/len*offset*r.height());}}
+                            if(tr.kind==Physics.STRIKER){Physics.Point next=tr.points.get(1);double dx=next.x-pt.x,dy=next.y-pt.y,len=Math.hypot(dx,dy);double offset=Math.min(len*.65,Math.max(o.scene.discs.get(o.scene.striker).r,.16));if(len>1e-6){x+=(float)(dx/len*offset*r.width());y+=(float)(dy/len*offset*r.height());}}
                             path.moveTo(x,y);
                         }else path.lineTo(x,y);}
                     c.drawPath(path,paint);paint.setPathEffect(null);

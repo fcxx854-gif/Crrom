@@ -52,10 +52,10 @@ public final class SceneTracker {
             if(k<0){pieces.add(d);continue;}
             used[k]=true;Physics.Disc p=prior.discs.get(k);
             // Dampen small measurement jitter, but follow real movements promptly.
-            double alpha=nearest<.0045?.50:nearest<.010?.80:1;
-            if(d.kind==Physics.STRIKER)alpha=Math.max(.72,alpha);
+            double alpha=nearest<.0055?0:nearest<.010?.42:1;
+            if(d.kind==Physics.STRIKER)alpha=nearest<.0035?0:nearest<.008?.60:1;
             pieces.add(new Physics.Disc(p.x+(d.x-p.x)*alpha,p.y+(d.y-p.y)*alpha,
-                    p.r+(d.r-p.r)*.65,d.kind,d.mass));
+                    Math.abs(d.r-p.r)<.0025?p.r:p.r+(d.r-p.r)*.45,d.kind,d.mass));
         }
         return new Vision.Scene(pieces,raw.striker,raw.dx,raw.dy,raw.confidence,raw.hasAim);
     }
@@ -65,6 +65,13 @@ public final class SceneTracker {
     }
     public Frame update(Vision.Scene raw,long now){
         if(previous!=null&&now-previousAt>1600)reset();
+        if(confirmed!=null&&now-confirmedAt<350&&raw.striker>=0&&dist(striker(confirmed),striker(raw))<.009){
+            Match check=compare(confirmed,raw);
+            if(check.max<.009&&check.missed+check.extra==1&&coins(confirmed)>=3){
+                // One brief unmatched candidate must not rebuild the entire rack.
+                raw=new Vision.Scene(confirmed.discs,confirmed.striker,raw.dx,raw.dy,raw.confidence,false);
+            }
+        }
         if(previous!=null){
             Match motion=compare(previous,raw);
             // A missed detection alone is not evidence that a coin moved.
@@ -82,7 +89,8 @@ public final class SceneTracker {
                 Physics.Disc a=striker(confirmed),b=striker(frame);
                 if(a!=null&&b!=null&&dist(a,b)<.008&&angularDistance(confirmed,frame)<Math.toRadians(2.7)){
                     // Sub-degree jitter is measurement noise; larger turns follow the player's aim immediately.
-                    double dx=confirmed.dx*.25+frame.dx*.75,dy=confirmed.dy*.25+frame.dy*.75,len=Math.hypot(dx,dy);
+                    double gain=angularDistance(confirmed,frame)<Math.toRadians(.22)?0:.55;
+                    double dx=confirmed.dx*(1-gain)+frame.dx*gain,dy=confirmed.dy*(1-gain)+frame.dy*gain,len=Math.hypot(dx,dy);
                     frame=new Vision.Scene(frame.discs,frame.striker,dx/len,dy/len,frame.confidence,true);
                 }
             }
@@ -100,7 +108,7 @@ public final class SceneTracker {
         boolean weak=frame.confidence>=.10&&angularDistance(confirmed,frame)<Math.toRadians(7);
         // A single missing coin/striker can be a brief capture artifact. Never
         // retain it beyond a short interval, or when the visible rack changed.
-        if(oneMissing&&age<=(sameCoins&&current==null?220:130)&&(sameStriker||current==null)){
+        if(oneMissing&&age<=(sameCoins&&current==null?300:130)&&(sameStriker||current==null)){
             return new Frame(confirmed,true,false);
         }
         if(sameCoins&&sameStriker&&age<=(weak?WEAK_HOLD_MS:HOLD_MS)&&

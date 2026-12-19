@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
         ScrollView sc=new ScrollView(this);sc.setFillViewport(true);sc.setBackgroundColor(bg);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(24),dp(22),dp(24));root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);sc.addView(root);setContentView(sc);
         TextView name=txt("CarromScope",30,ink);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);name.setGravity(Gravity.RIGHT);root.addView(name);
-        root.addView(txt("توقع المسارات · 1.2.0 تجريبي",14,accent));space(18);
+        root.addView(txt("توقع المسارات · 1.3.0 تجريبي",14,accent));space(18);
         state=txt("",14,muted);root.addView(state);space(10);
         LinearLayout launch=panel();
         button(launch,"تشغيل الطبقة العائمة",true,v->startScope());
@@ -46,7 +46,7 @@ public final class MainActivity extends Activity {
         button(launch,"إيقاف الالتقاط",false,v->{if(ScopeService.running)command(ScopeService.STOP);});
         space(14);
         LinearLayout help=panel();heading(help,"طريقة الاستخدام");
-        help.addView(txt("١. اسمح بالظهور فوق التطبيقات والتقاط الشاشة كاملة.\n٢. افتح اللعبة ثم لوحة التدريب؛ يكتشف التطبيق حدود اللوحة والقطع تلقائيًا.\n٣. حرّك التصويب داخل اللعبة بالطريقة المعتادة. تظهر التوقعات عند قراءة دليل التصويب.\n٤. إذا لم تظهر الحدود، اختر «إعادة البحث» من الإشعار.",15,muted));
+        help.addView(txt("١. اسمح بالظهور فوق التطبيقات والتقاط الشاشة كاملة.\n٢. افتح اللعبة ثم لوحة التدريب؛ يكتشف التطبيق حدود اللوحة والقطع تلقائيًا.\n٣. حرّك التصويب داخل اللعبة بالطريقة المعتادة. تظهر التوقعات عند قراءة دليل التصويب.\n٤. الحلقة الكاملة تحدد المضرب. إذا غاب المسار افتح الإشعار واختر «محاكاة» ثم أغلق لوحة الإشعارات. المس مركز المضرب واسحب نحو الهدف. تتجمّد مواقع القطع ويصبح اللمس للمحاكاة حتى تلمس خارج اللوحة أو تمر ٤٥ ثانية دون ضغطة جديدة.\n٥. إذا لم تظهر الحدود، اختر «إعادة البحث» من الإشعار.",15,muted));
         space(14);
         LinearLayout tune=panel();heading(tune,"ضبط التوقع");
         Switch marks=new Switch(this);

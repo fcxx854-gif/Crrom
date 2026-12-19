@@ -11,6 +11,32 @@ public final class EngineTest {
         for(int i=0;i<350;i++){double t=i/349.;int ix=(int)Math.round((x+(x2-x)*t)*n), iy=(int)Math.round((y+(y2-y)*t)*n);if(ix>=1&&ix<n-1&&iy>=1&&iy<n-1){image[iy*n+ix]=color;image[iy*n+ix+1]=color;image[(iy+1)*n+ix]=color;}}
     }
     public static void main(String[] args){
+        // A split-color face can look like two coins. Recover the origin from
+        // the guide in either direction without the usual red center.
+        for(int sign:new int[]{-1,1}){
+            int size=432;int[] board=new int[size*size];Arrays.fill(board,0xffdbac75);
+            double by=sign<0?.842:.158;
+            disc(board,size,.47,by,.035,0xff252525);
+            for(int k=0;k<board.length;k++)if(k%size>.47*size&&board[k]==0xff252525)board[k]=0xffeeeeee;
+            disc(board,size,.31,.52,.026,0xff262626);
+            for(int i=0;i<11;i++){
+                double dist=.21+i*.025;
+                disc(board,size,.47+dist*.6,by+sign*dist*.8,.005,0xffffffff);
+            }
+            Vision.Scene shot=new Vision().analyze(board,size,new Vision.Settings());
+            require(shot.striker>=0&&shot.discs.size()==2,"split face detected as one striker");
+            Physics.Disc hub=shot.discs.get(shot.striker);
+            require(Math.hypot(hub.x-.47,hub.y-by)<.007,"striker center");
+            require(shot.hasAim&&Math.abs(shot.dx-.6)<.025&&shot.dy*sign>.77,"recovered dotted direction");
+            disc(board,size,.47,by,.05,0xffdbac75);
+            require(new Vision().analyze(board,size,new Vision.Settings()).striker<0,"no striker from dots alone");
+        }
+        List<Physics.Disc> pieces=Arrays.asList(new Physics.Disc(.5,.82,.032,Physics.STRIKER),new Physics.Disc(.48,.84,.025,0),new Physics.Disc(.52,.84,.025,1),
+            new Physics.Disc(.56,.84,.025,0),new Physics.Disc(.5,.5,.025,1));
+        Vision.Scene corrected=Vision.placeStriker(pieces,.5,.84,.035);
+        require(corrected.discs.size()==3&&corrected.striker==2&&pieces.size()==5,"manual selection removes two fragments, preserves tangent and original");
+        require(Physics.simulate(corrected.discs,corrected.striker,0,-1,1.65,options()).tracks.get(1).points.size()>1,"virtual shot");
+        System.out.println("PASS split face, top/bottom guides, missing striker, manual replacement and contact");
         Physics.Disc s=new Physics.Disc(.5,.82,.032,Physics.STRIKER);
         Physics.Disc c=new Physics.Disc(.5,.5,.025,Physics.LIGHT), d=new Physics.Disc(.5,.3,.025,Physics.DARK);
         Physics.Result hit=Physics.simulate(Arrays.asList(s,c,d),0,0,-1,1.65,options());

@@ -62,7 +62,7 @@ public final class Vision {
             return wood;
         }
         locked=null;
-        if(labels.length!=n){labels=new int[n];queue=new int[n];luminance=new int[n];distances=new int[n];votes=new int[n];}
+        if(luminance.length!=n||labels.length!=n){labels=new int[n];queue=new int[n];luminance=new int[n];distances=new int[n];votes=new int[n];}
         int[] hist=new int[256];int count=0;
         for(int y=size/8;y<size*7/8;y+=5)for(int x=size/8;x<size*7/8;x+=5){hist[lum(pixels[y*size+x])]++;count++;}
         int median=150, total=0;
@@ -238,10 +238,81 @@ public final class Vision {
         }
         return best;
     }
+    // Reconstruct the firing point independently of the artwork on the striker.
+    // Compact white islands vote for a line. Require both a baseline intersection
+    // and contrast around a striker-sized circle before accepting that line.
+    private Candidate guideOrigin(int[] im,int n,Settings s){
+        if(labels.length!=im.length){labels=new int[im.length];queue=new int[im.length];}
+        for(int i=0;i<n*n;i++){
+            int c=im[i],r=c>>16&255,g=c>>8&255,b=c&255;
+            labels[i]=r>=224&&g>=221&&b>=209&&max3(r,g,b)-min3(r,g,b)<35?1:0;
+        }
+        double[] x=new double[80],y=new double[80];int count=0;
+        for(int i=0;i<n*n;i++){
+            if(labels[i]==0)continue;
+            int head=0,t=1,left=n,right=0,top=n,bottom=0;long sx=0,sy=0;
+            queue[0]=i;labels[i]=0;
+            while(head<t){
+                int p=queue[head++],u=p%n,v=p/n;sx+=u;sy+=v;
+                left=Math.min(left,u);right=Math.max(right,u);top=Math.min(top,v);bottom=Math.max(bottom,v);
+                if(u>0&&labels[p-1]!=0){labels[p-1]=0;queue[t++]=p-1;}
+                if(u<n-1&&labels[p+1]!=0){labels[p+1]=0;queue[t++]=p+1;}
+                if(v>0&&labels[p-n]!=0){labels[p-n]=0;queue[t++]=p-n;}
+                if(v<n-1&&labels[p+n]!=0){labels[p+n]=0;queue[t++]=p+n;}
+            }
+            int w=right-left+1,h=bottom-top+1;
+            if(t<2||Math.max(w,h)>.019*n||Math.max(w,h)>2*Math.min(w,h)||t<.46*w*h)continue;
+            if(count==x.length)return null;
+            x[count]=(double)sx/t;y[count++]=(double)sy/t;
+        }
+        int best=4;double slope=0,intercept=0,lo=0,hi=0;
+        for(int i=0;i<count;i++)for(int j=i+1;j<count;j++){
+            double dx=x[j]-x[i],dy=y[j]-y[i],len=Math.hypot(dx,dy);
+            if(len<n*.11||Math.abs(dy)<len*.24)continue;
+            double sx=0,sy=0,sxy=0,syy=0,a=n,b=0;int m=0;
+            for(int k=0;k<count;k++){
+                if(Math.abs((x[k]-x[i])*dy-(y[k]-y[i])*dx)>len*Math.max(1.2,n*.003))continue;
+                sx+=x[k];sy+=y[k];sxy+=x[k]*y[k];syy+=y[k]*y[k];m++;
+                a=Math.min(a,y[k]);b=Math.max(b,y[k]);
+            }
+            if(m<=best)continue;
+            best=m;slope=(m*sxy-sx*sy)/(m*syy-sy*sy);intercept=(sx-slope*sy)/m;lo=a;hi=b;
+        }
+        if(best<5)return null;
+        Candidate result=null;
+        for(int side=0;side<2;side++){
+            double cy=(side==0?.158:.842)*n-.5,cx=intercept+slope*cy;
+            double gap=(side==0?lo-cy:cy-hi)*Math.hypot(1,slope)/n;
+            if(gap<.038||gap>.36||cx<.13*n||cx>.87*n)continue;
+            double rad=n*s.strikerRadius*1.09;
+            for(int v=-3;v<=3;v++)for(int u=-4;u<=4;u++){
+                double px=cx+u,py=cy+v;
+                int edges=0;double strength=0;
+                for(int k=0;k<16;k++){
+                    int inner=at(im,n,px+COS[k]*rad*.83,py+SIN[k]*rad*.83);
+                    int outer=at(im,n,px+COS[k]*rad*1.18,py+SIN[k]*rad*1.18);
+                    if(isOverlay(inner)||isOverlay(outer))continue;
+                    int delta=colorDistance(inner,outer);
+                    if(delta>=22)edges++;
+                    strength+=Math.min(delta,70);
+                }
+                double score=edges+strength/112.-.35*Math.hypot(u,v)-gap*3;
+                if(edges>=10&&(result==null||score>result.score))result=new Candidate(px/n,py/n,rad/n,score,4);
+            }
+        }
+        return result;
+    }
+    // Keep touching coins but discard fragments inside the selected striker.
+    static Scene placeStriker(List<Physics.Disc> source,double x,double y,double radius){
+        ArrayList<Physics.Disc> rack=new ArrayList<>();
+        for(Physics.Disc d:source)if(d.kind!=Physics.STRIKER&&Math.hypot(d.x-x,d.y-y)>=.88*(radius+d.r))rack.add(d);
+        rack.add(new Physics.Disc(x,y,radius,Physics.STRIKER));
+        return new Scene(rack,rack.size()-1,0,0,0,false);
+    }
     private Scene woodScene(int[] im,int n,Settings s){
-        // Only use this profile when the distinctive warm striker is visible.
-        // Other styles retain the generic detector instead of assuming it exists.
         Candidate striker=hotStriker(im,n,s);
+        Candidate inferred=guideOrigin(im,n,s);
+        if(inferred!=null&&(striker==null||Math.hypot(striker.x-inferred.x,striker.y-inferred.y)>.014))striker=inferred;
         if(lastWarmStriker!=null&&warmProfileFrames>0){
             Candidate prior=lastWarmStriker;
             if((striker==null||striker.score<.74||Math.hypot(striker.x-prior.x,striker.y-prior.y)<.005)
@@ -362,9 +433,20 @@ public final class Vision {
                         area++;sx+=dx;sy+=dy;
                     }
                 if(area>(hub?.055:1.35)*r*r&&Math.hypot(sx,sy)<area*r*.23){
-                    double weight=hub?.8:.57;
+                    double weight=hub?.8:d.kind==Physics.LIGHT?.84:.57;
                     cx+=weight*sx/area;cy+=weight*sy/area;
                 }
+            }
+            // A lower cast shadow can be classified as part of a dark rim.
+            // Only compensate when the band below is darker than the opposite band.
+            if(d.kind==Physics.DARK){
+                int shadow=0;
+                for(int k=-4;k<=4;k++){
+                    double u=k*.15,off=r*Math.sqrt(1-u*u)*1.10;
+                    int above=at(im,n,cx+u*r,cy-off),below=at(im,n,cx+u*r,cy+off);
+                    if(!isOverlay(above)&&!isOverlay(below)&&lum(above)-lum(below)>24)shadow++;
+                }
+                if(shadow>=5)cy-=r*.046;
             }
             // Pixel index i corresponds to the center of sample i, not the left/top corner.
             out.add(new Physics.Disc((cx+.5)/n,(cy+.5)/n,r/n,d.kind,d.mass));
@@ -551,6 +633,10 @@ public final class Vision {
         Physics.Disc st=discs.get(si);
         double cx=st.x*n-.5,cy=st.y*n-.5;
         boolean bottom=st.y>.5;
+        for(Physics.Disc d:discs)if(d!=st&&Math.hypot(d.x-st.x,d.y-st.y)<.88*(d.r+st.r)){
+            Scene clean=placeStriker(discs,st.x,st.y,st.r);
+            discs=clean.discs;si=clean.striker;break;
+        }
         double dots=dottedAngle(discs,si,n);
         if(Double.isFinite(dots))return new Scene(discs,si,Math.cos(dots),Math.sin(dots),.90,true);
         int nAngles=181;

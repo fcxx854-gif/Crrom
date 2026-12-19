@@ -32,5 +32,5 @@ if (-not (Test-Path $exe)) {
 if ($LASTEXITCODE -ne 0) { throw "Android build failed (exit code $LASTEXITCODE)." }
 $apk = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\app-debug.apk'
 if (-not (Test-Path $apk)) { throw "Gradle did not produce an APK." }
-Copy-Item $apk (Join-Path $PSScriptRoot 'CarromScope_1.2.0-experimental.apk') -Force
-Write-Host "APK built: CarromScope_1.2.0-experimental.apk"
+Copy-Item $apk (Join-Path $PSScriptRoot 'CarromScope_1.3.0-experimental.apk') -Force
+Write-Host "APK built: CarromScope_1.3.0-experimental.apk"

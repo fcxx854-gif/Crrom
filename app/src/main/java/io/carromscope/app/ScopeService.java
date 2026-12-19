@@ -18,7 +18,7 @@ import android.widget.Toast;
 import java.nio.ByteBuffer;
 
 public final class ScopeService extends Service {
-    static final String START="io.carromscope.START", STOP="io.carromscope.STOP", RESCAN="io.carromscope.RESCAN";
+    static final String SIM="io.carromscope.SIM", START="io.carromscope.START", STOP="io.carromscope.STOP", RESCAN="io.carromscope.RESCAN";
     static volatile boolean running;
     private static final String CHANNEL="capture";
     private static final int NOTIFICATION=1208,SIZE=432;
@@ -63,11 +63,50 @@ public final class ScopeService extends Service {
         final Physics.Result result;final Vision.Scene scene;final Bounds board;
         Output(Physics.Result result,Vision.Scene scene,Bounds board){this.result=result;this.scene=scene;this.board=board;}
     }
+    // Keep only normalized geometry. Opening the shade can obscure the camera,
+    // so keep the last verified rack briefly while the action is selected.
+    private volatile Output recent;
+    private volatile long recentAt;
+    private volatile boolean manual;
+    private Output frozen,simulation;
+    private boolean picked;
+    private final Runnable exitSimulation=this::leaveSimulation;
+    private void leaveSimulation(){
+        if(!manual)return;
+        main.removeCallbacks(exitSimulation);
+        lp.flags|=WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try{wm.updateViewLayout(overlay,lp);}catch(RuntimeException e){stopSelf();return;}
+        frozen=simulation=recent=output=null;rescan=true;manual=false;
+        status="جارٍ تحديث اللوحة…";overlay.invalidate();
+    }
+    private void enterSimulation(){
+        Output snapshot=recent;
+        if(snapshot==null||SystemClock.elapsedRealtime()-recentAt>10000){
+            Toast.makeText(this,"انتظر ظهور عدد القطع فوق اللوحة ثم أعد المحاولة",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        manual=true;picked=false;frozen=snapshot;
+        simulation=new Output(null,snapshot.scene,snapshot.board);
+        lp.flags&=~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try{wm.updateViewLayout(overlay,lp);}catch(RuntimeException e){stopSelf();return;}
+        overlay.invalidate();main.postDelayed(exitSimulation,45000);
+    }
+    private Physics.Result predict(Vision.Scene scene,Bounds board,double dx,double dy){
+        Physics.Options options=Prefs.physics(this);
+        options.pocketInset=Math.max(.028,Math.min(.065,board.inset));
+        options.pocketRadius=Math.max(.028,Math.min(.062,board.pocketRadius));
+        return Physics.simulate(scene.discs,scene.striker,dx,dy,Prefs.get(this).getFloat("power",1.65f),options);
+    }
     @Override public IBinder onBind(Intent i){return null;}
     @Override public int onStartCommand(Intent i,int flags,int id){
         String action=i==null?null:i.getAction();
         if(STOP.equals(action)){stopSelf();return START_NOT_STICKY;}
+        if(SIM.equals(action)){
+            if(!running)stopSelf();else if(manual)leaveSimulation();else enterSimulation();
+            return START_NOT_STICKY;
+        }
         if(RESCAN.equals(action)){
+            leaveSimulation();recent=null;
             if(running){rescan=true;output=null;status="جارٍ البحث عن اللوحة…";if(overlay!=null)overlay.invalidate();}
             else stopSelf();
             return START_NOT_STICKY;
@@ -126,6 +165,7 @@ public final class ScopeService extends Service {
         String title="رصد تلقائي للوحة";
         PendingIntent open=PendingIntent.getActivity(this,50,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder n=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_menu_compass).setContentTitle("CarromScope").setContentText(title).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).setContentIntent(open);
+        n.addAction(android.R.drawable.ic_menu_compass,"محاكاة",action(SIM,52));
         n.addAction(android.R.drawable.ic_menu_search,"إعادة البحث",action(RESCAN,51));
         n.addAction(android.R.drawable.ic_menu_close_clear_cancel,"إيقاف",action(STOP,53));
         return n.build();
@@ -142,7 +182,7 @@ public final class ScopeService extends Service {
     }
     private void frame(ImageReader source){
         try(Image im=source.acquireLatestImage()){
-            if(im==null||closed)return;
+            if(im==null||closed||manual)return;
             long now=SystemClock.elapsedRealtime();
             if(now-lastFrame<(bounds==null?95:32))return;
             lastFrame=now;lastGoodFrame=now;
@@ -192,24 +232,25 @@ public final class ScopeService extends Service {
             markers=Prefs.get(this).getBoolean("markers",true);
             Vision.Scene raw=vision.analyze(pixels,SIZE,Prefs.vision(this));
             SceneTracker.Frame tracked=tracker.update(raw,now);Vision.Scene scene=tracked.scene;
-            if(closed||rescan)return;
+            if(closed||rescan||manual)return;
             Physics.Result result=null;
             if(scene.striker>=0&&scene.hasAim){
-                Physics.Options options=Prefs.physics(this);
-                options.pocketInset=Math.max(.028,Math.min(.065,board.inset));
-                options.pocketRadius=Math.max(.028,Math.min(.062,board.pocketRadius));
-                result=Physics.simulate(scene.discs,scene.striker,scene.dx,scene.dy,Prefs.get(this).getFloat("power",1.65f),options);
+                result=predict(scene,board,scene.dx,scene.dy);
                 if(result.eventLimit&&result.tracks.stream().noneMatch(track->track.points.size()>1))result=null;
             }
             int coins=scene.discs.size()-(scene.striker>=0?1:0);
             String side=scene.striker<0?"":(scene.discs.get(scene.striker).y>.5?"أسفل":"أعلى");
-            String message="قطع: "+coins+"  |  "+(tracked.moving?"انتظار استقرار القطع":scene.striker<0?"جارٍ كشف المضرب":result!=null?(result.eventLimit?"توقع جزئي · ":tracked.held?"توقع مستمر · ":"توقع · ")+side:"المضرب "+side+" · حرّك التصويب");
-            publish(new Output(result,scene,board),message);
+            String message="قطع: "+coins+"  |  "+(tracked.moving?"انتظار استقرار القطع":scene.striker<0?"لم يُرصد المضرب · جرّب المحاكاة":result!=null?(result.eventLimit?"توقع جزئي · ":tracked.held?"توقع مستمر · ":"توقع · ")+side:"المضرب "+side+" · بانتظار اتجاه التصويب");
+            Output current=new Output(result,scene,board);
+            if(now-lastBoardSeen<400&&!tracked.moving&&!scene.discs.isEmpty()){
+                recent=current;recentAt=now;
+            }
+            publish(current,message);
         }catch(IllegalStateException ignored){/* frame closed during teardown */}
         catch(RuntimeException e){publish(null,"تعذر تحليل الصورة؛ أعد البحث");}
     }
     @Override public void onDestroy(){
-        closed=true;running=false;main.removeCallbacks(watchdog);
+        closed=true;running=false;main.removeCallbacks(exitSimulation);main.removeCallbacks(watchdog);
         if(reader!=null){reader.setOnImageAvailableListener(null,null);}
         if(display!=null){display.release();display=null;}
         if(reader!=null){reader.close();reader=null;}
@@ -229,10 +270,41 @@ public final class ScopeService extends Service {
             return new RectF(b.left*displayWidth-location[0],b.top*displayHeight-location[1],
                     (b.left+b.width)*displayWidth-location[0],(b.top+b.height)*displayHeight-location[1]);
         }
+        private boolean aiming;
+        @Override public boolean onTouchEvent(MotionEvent e){
+            if(!manual||simulation==null)return false;
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_CANCEL){aiming=false;return true;}
+            RectF r=screenRect(frozen.board);
+            double x=(e.getX()-r.left)/r.width(),y=(e.getY()-r.top)/r.height();
+            if(action==MotionEvent.ACTION_DOWN){
+                aiming=false;
+                if(!r.contains(e.getX(),e.getY())){leaveSimulation();return true;}
+                main.removeCallbacks(exitSimulation);main.postDelayed(exitSimulation,45000);
+                if(!picked){
+                    double rad=Prefs.vision(getContext()).strikerRadius*1.09;
+                    if(x<rad||x>1-rad||y<rad||y>1-rad)return true;
+                    Vision.Scene rack=Vision.placeStriker(frozen.scene.discs,x,y,rad);
+                    simulation=new Output(null,rack,frozen.board);picked=true;invalidate();
+                }
+                aiming=true;
+            }
+            if(!aiming||!picked||e.getPointerCount()!=1)return true;
+            Vision.Scene rack=simulation.scene;
+            Physics.Disc st=rack.discs.get(rack.striker);
+            double dx=x-st.x,dy=y-st.y;
+            if(Math.hypot(dx,dy)>.04){
+                simulation=new Output(predict(rack,frozen.board,dx,dy),rack,frozen.board);
+                postInvalidateOnAnimation();
+            }
+            if(action==MotionEvent.ACTION_UP)aiming=false;
+            return true;
+        }
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);
-            Output o=output;
-            if(o!=null&&markers&&o.result==null){
+            Output o=manual?simulation:output;
+            if(manual)c.drawColor(0x4412202a);
+            if(o!=null&&(manual||markers&&o.result==null)){
                 RectF r=screenRect(o.board);
                 paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(0xffff28e6);
                 // Keep the playing rails and the majority of each rim unobstructed.
@@ -241,6 +313,10 @@ public final class ScopeService extends Service {
                 for(Physics.Disc d:o.scene.discs){
                     float x=r.left+(float)d.x*r.width(),y=r.top+(float)d.y*r.height();
                     float radius=Math.max(1,(float)d.r*r.width()-paint.getStrokeWidth()*.5f);
+                    if(d.kind==Physics.STRIKER){
+                        paint.setStrokeWidth(dp(1.6f));c.drawCircle(x,y,radius,paint);
+                        paint.setStrokeWidth(dp(.85f));continue;
+                    }
                     for(int a=0;a<360;a+=90)c.drawArc(x-radius,y-radius,x+radius,y+radius,a,32,false,paint);
                 }
             }
@@ -252,7 +328,7 @@ public final class ScopeService extends Service {
                     paint.setPathEffect(dash);
                     Path path=new Path();
                     for(int i=0;i<tr.points.size();i++){Physics.Point pt=tr.points.get(i);float x=r.left+(float)pt.x*r.width(),y=r.top+(float)pt.y*r.height();if(i==0){
-                            if(tr.kind==Physics.STRIKER){Physics.Point next=tr.points.get(1);double dx=next.x-pt.x,dy=next.y-pt.y,len=Math.hypot(dx,dy);double offset=Math.min(len*.65,Math.max(o.scene.discs.get(o.scene.striker).r,.16));if(len>1e-6){x+=(float)(dx/len*offset*r.width());y+=(float)(dy/len*offset*r.height());}}
+                            if(tr.kind==Physics.STRIKER){Physics.Point next=tr.points.get(1);double dx=next.x-pt.x,dy=next.y-pt.y,len=Math.hypot(dx,dy);double offset=Math.min(len*.65,manual?o.scene.discs.get(o.scene.striker).r:.16);if(len>1e-6){x+=(float)(dx/len*offset*r.width());y+=(float)(dy/len*offset*r.height());}}
                             path.moveTo(x,y);
                         }else path.lineTo(x,y);}
                     c.drawPath(path,paint);paint.setPathEffect(null);
@@ -261,7 +337,7 @@ public final class ScopeService extends Service {
                 }
                 c.restore();
             }
-            banner(c,status,o==null?null:screenRect(o.board));
+            banner(c,manual?(picked?"اسحب نحو الهدف · المس خارج اللوحة للخروج":"المس مركز المضرب · خارج اللوحة للخروج"):status,o==null?null:screenRect(o.board));
         }
         private void banner(Canvas c,String text,RectF board){
             paint.setPathEffect(null);paint.setStyle(Paint.Style.FILL);paint.setColor(0xee12232a);

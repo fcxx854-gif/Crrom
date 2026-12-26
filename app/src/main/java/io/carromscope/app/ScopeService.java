@@ -143,6 +143,7 @@ public final class ScopeService extends Service {
             reader.setOnImageAvailableListener(this::frame,frames);
             display=projection.createVirtualDisplay("CarromScopeCapture",w,h,dm.densityDpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,frames);
             if(display==null)throw new IllegalStateException("No virtual display");
+            handler=frames;frames.post(poll);
             running=true;lastGoodFrame=SystemClock.elapsedRealtime();main.postDelayed(watchdog,250);
         }catch(RuntimeException e){
             Toast.makeText(this,"تعذر بدء الالتقاط: "+e.getClass().getSimpleName(),Toast.LENGTH_LONG).show();stopSelf();
@@ -180,9 +181,43 @@ public final class ScopeService extends Service {
         return Math.abs(a.left-b.left)<.008f*a.width&&Math.abs(a.top-b.top)<.008f*a.height
             &&Math.abs(a.width-b.width)<.012f*a.width;
     }
+    // Only the capture handler changes feed ownership. No screen analysis
+    // while the cooperating source is active, even on an empty aiming frame.
+    private volatile BallStream.Source active;
+    private volatile BallStream.Frame direct;
+    private final Runnable poll = new Runnable(){
+        @Override public void run(){
+            if(closed)return;
+            BallStream.Source next=manual?null:BallStream.source();
+            if(next!=active){
+                direct=null;
+                recent=null;
+                rescan=true;
+                active=next;
+                publish(null,next==null?"جارٍ تحديث اللوحة…":"بيانات مباشرة");
+            }
+            if(next!=null){
+                long now=SystemClock.elapsedRealtime();
+                lastGoodFrame=now;
+                BallStream.Frame frame=null;
+                try{ frame=next.read(displayWidth,displayHeight,now); }
+                catch(RuntimeException brokenSource){ BallStream.detach(next); }
+                if(closed)return;
+                if(next!=BallStream.source() || manual || frame==null ||
+                   !frame.valid(displayWidth,displayHeight,SystemClock.elapsedRealtime()))frame=null;
+                if(direct!=frame){
+                    direct=frame;
+                    ScopeView v=overlay;
+                    if(v!=null)v.postInvalidateOnAnimation();
+                }
+            }
+            if(!closed)handler.postDelayed(this,next!=null?20:80);
+        }
+    };
+    private Handler handler;
     private void frame(ImageReader source){
         try(Image im=source.acquireLatestImage()){
-            if(im==null||closed||manual)return;
+            if(im==null||closed||manual||active!=null)return;
             long now=SystemClock.elapsedRealtime();
             if(now-lastFrame<(bounds==null?95:32))return;
             lastFrame=now;lastGoodFrame=now;
@@ -250,7 +285,9 @@ public final class ScopeService extends Service {
         catch(RuntimeException e){publish(null,"تعذر تحليل الصورة؛ أعد البحث");}
     }
     @Override public void onDestroy(){
-        closed=true;running=false;main.removeCallbacks(exitSimulation);main.removeCallbacks(watchdog);
+        closed=true;running=false;
+        if(handler!=null)handler.removeCallbacks(poll);
+        direct=null;active=null;main.removeCallbacks(exitSimulation);main.removeCallbacks(watchdog);
         if(reader!=null){reader.setOnImageAvailableListener(null,null);}
         if(display!=null){display.release();display=null;}
         if(reader!=null){reader.close();reader=null;}
@@ -302,6 +339,26 @@ public final class ScopeService extends Service {
         }
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);
+            BallStream.Source owner=active;
+            if(!manual && owner!=null){
+                BallStream.Frame data=direct;
+                if(owner==BallStream.source() && data!=null &&
+                   data.valid(displayWidth,displayHeight,SystemClock.elapsedRealtime())){
+                    getLocationOnScreen(location);
+                    c.save();
+                    c.translate(-location[0],-location[1]);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    paint.setPathEffect(null);
+                    paint.setStrokeWidth(dp(1.5f));
+                    paint.setColor(0xffff28e6);
+                    c.drawLines(data.lines,paint);
+                    c.restore();
+                    postInvalidateDelayed(Math.max(1L,122L-(SystemClock.elapsedRealtime()-data.time)));
+                }
+                banner(c,"بيانات مباشرة",null);
+                return;
+            }
             Output o=manual?simulation:output;
             if(manual)c.drawColor(0x4412202a);
             if(o!=null&&(manual||markers&&o.result==null)){

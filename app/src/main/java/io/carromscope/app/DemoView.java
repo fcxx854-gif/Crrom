@@ -27,6 +27,10 @@ final class DemoView extends View {
         super.onWindowFocusChanged(focused);
         if(!focused){releaseFeed();invalidate();}
     }
+    @Override protected void onWindowVisibilityChanged(int visibility){
+        super.onWindowVisibilityChanged(visibility);
+        if(visibility!=VISIBLE && practice!=null)releaseFeed();
+    }
     @Override protected void onDetachedFromWindow(){
         releaseFeed();
         super.onDetachedFromWindow();
@@ -88,7 +92,13 @@ final class DemoView extends View {
     @Override public boolean onTouchEvent(MotionEvent e){
         if(e.getActionMasked()==MotionEvent.ACTION_DOWN||e.getActionMasked()==MotionEvent.ACTION_MOVE){
             dragging=true;getParent().requestDisallowInterceptTouchEvent(true);dx=(e.getX()-X(.5))/board.width();dy=(e.getY()-Y(.84))/board.height();invalidate();return true;
-        }releaseFeed();invalidate();if(e.getActionMasked()==MotionEvent.ACTION_UP){performClick();return true;}return true;
+        }
+        if(e.getActionMasked()==MotionEvent.ACTION_UP || e.getActionMasked()==MotionEvent.ACTION_CANCEL){
+            releaseFeed();
+            invalidate();
+            if(e.getActionMasked()==MotionEvent.ACTION_UP)performClick();
+        }
+        return true;
     }
     @Override public boolean performClick(){super.performClick();return true;}
 }
